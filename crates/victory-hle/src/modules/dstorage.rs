@@ -45,6 +45,9 @@ const E_OUTOFMEMORY: HRESULT = 0x8007_000E_u32 as i32;
 const END_OF_FILE: HRESULT = 0x8007_0026_u32 as i32;
 /// `HRESULT_FROM_WIN32(ERROR_INVALID_DATA)`: a bad compressed stream.
 const INVALID_DATA: HRESULT = 0x8007_000D_u32 as i32;
+/// `ERROR_INVALID_USER_BUFFER`: the kernel could not use the destination's
+/// pages for the read.
+const INVALID_USER_BUFFER: HRESULT = 0x8007_06F8_u32 as i32;
 
 type Out = *mut *mut c_void;
 
@@ -908,8 +911,17 @@ fn execute(request: &Request, pages: Option<&PageRuns>) -> Result<(), HRESULT> {
             return Err(fail(E_INVALIDARG, "source larger than destination"));
         }
         let size = request.source_size as usize;
-        return into_destination(request, pages, size, |out| read_into(request, out).map(|()| size))
-            .map_err(|hr| fail(hr, "copying"));
+        // A raw read into title memory that the kernel refuses
+        // (ERROR_INVALID_USER_BUFFER: pages it cannot lock for I/O, such as a
+        // view the graphics driver maps) goes through a buffer of ours and a
+        // copy made in user mode instead; the title asserts on a failed read
+        // a few seconds later (§5.15).
+        return match into_destination(request, pages, size, |out| read_into(request, out).map(|()| size)) {
+            Err(hr) if hr == INVALID_USER_BUFFER && options & PAGE_DESTINATION == 0 => {
+                bounce(request, size).map_err(|hr| fail(hr, "copying through a buffer"))
+            }
+            other => other.map_err(|hr| fail(hr, "copying")),
+        };
     }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
     let source = read_source(request).map_err(|hr| fail(hr, "reading the source"))?;
@@ -1038,6 +1050,78 @@ fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
     Ok(Cow::Owned(bytes))
 }
 
+/// A raw copy request whose destination the kernel refused: read into a
+/// buffer of ours, then copied into the destination in user mode (which
+/// faults like the title's own writes do), if every page of it is committed
+/// and writable.
+fn bounce(request: &Request, size: usize) -> Result<(), HRESULT> {
+    let mut data = vec![0u8; size];
+    read_into(request, &mut data)?;
+    let at = request.destination as usize;
+    let _reading = victory_gpu::title_memory_reading(at, size);
+    victory_gpu::kernel_will_write(at, size);
+    let regions = writable_regions(at, size);
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    let seen = SEEN.fetch_add(1, Ordering::Relaxed) + 1;
+    if seen <= 8 || seen.is_power_of_two() {
+        tracing::info!(
+            destination = format_args!("{at:#x}"),
+            size,
+            seen,
+            regions = ?regions,
+            "dstorage: the kernel refused a destination; copied through a buffer (state, protect, type)"
+        );
+    }
+    let ok = regions
+        .as_ref()
+        .is_some_and(|r| r.iter().all(|&(state, protect, _)| state == MEM_COMMIT_STATE && writable(protect)));
+    if !ok {
+        return Err(INVALID_USER_BUFFER);
+    }
+    // SAFETY: every page of [at, at + size) is committed and writable (just
+    // checked, with the mapping held still), and the title's destination
+    // holds `destination_size >= size` bytes untouched until completion.
+    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), at as *mut u8, size) };
+    Ok(())
+}
+
+const MEM_COMMIT_STATE: u32 = 0x1000;
+
+/// Whether a page protection allows writes (and is not a guard page).
+fn writable(protect: u32) -> bool {
+    const GUARD: u32 = 0x100;
+    let base = protect & 0xff;
+    protect & GUARD == 0 && matches!(base, 0x04 | 0x08 | 0x40 | 0x80)
+}
+
+/// `(state, protect, type)` of every region `VirtualQuery` reports over
+/// `[at, at + len)`; `None` if a query fails.
+#[cfg(windows)]
+fn writable_regions(at: usize, len: usize) -> Option<Vec<(u32, u32, u32)>> {
+    use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+    let end = at.checked_add(len)?;
+    let mut out = Vec::new();
+    let mut p = at;
+    while p < end {
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a plain query of our own process's address space.
+        let n = unsafe {
+            VirtualQuery(p as *const _, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>())
+        };
+        if n == 0 || info.RegionSize == 0 {
+            return None;
+        }
+        out.push((info.State, info.Protect, info.Type));
+        p = (info.BaseAddress as usize).saturating_add(info.RegionSize);
+    }
+    Some(out)
+}
+
+#[cfg(not(windows))]
+fn writable_regions(_: usize, _: usize) -> Option<Vec<(u32, u32, u32)>> {
+    None
+}
+
 /// Nanoseconds workers spent reading files, for the debug summary.
 static READING: AtomicU64 = AtomicU64::new(0);
 
@@ -1084,6 +1168,11 @@ fn into_destination(
         // Raw reads land through the kernel, which does not fault into the
         // GPU side's guard on title buffers; open them first.
         victory_gpu::kernel_will_write(request.destination as usize, len);
+        // And keep the runtime from changing those bytes' mapping while the
+        // kernel writes them: a remap unmaps a whole view and maps it again,
+        // and a read that lands in between fails with
+        // ERROR_INVALID_USER_BUFFER (wall 3 of the Meteor Lake run log, §5.15).
+        let _reading = victory_gpu::title_memory_reading(request.destination as usize, len);
         // SAFETY: the title's destination holds `destination_size` bytes, at
         // least `len`, and nothing else writes it until completion.
         let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
