@@ -72,7 +72,11 @@ if not defined GAME_EXE if defined VICTORY_GAME_DIR (
 if not defined VICTORY_CONSOLE set "VICTORY_CONSOLE=series-s"
 
 if not defined VICTORY_EXE (
-    if exist "%ROOT%\target\release\victory.exe" (
+    if exist "%ROOT%\target\release\integratedarc.exe" (
+        set "VICTORY_EXE=%ROOT%\target\release\integratedarc.exe"
+    ) else if exist "%ROOT%\integratedarc.exe" (
+        set "VICTORY_EXE=%ROOT%\integratedarc.exe"
+    ) else if exist "%ROOT%\target\release\victory.exe" (
         set "VICTORY_EXE=%ROOT%\target\release\victory.exe"
     ) else if exist "%ROOT%\target\diag\victory.exe" (
         set "VICTORY_EXE=%ROOT%\target\diag\victory.exe"
@@ -152,7 +156,7 @@ if not defined VICTORY_AMBIENT_AIR           set "VICTORY_AMBIENT_AIR=1.0"
 
 :: --- Pre-flight Verification ---
 if not defined VICTORY_EXE (
-    echo [ERROR] victory.exe not found in target\release or target\diag.
+    echo [ERROR] integratedarc.exe ^(or victory.exe^) not found in target\release or target\diag.
     echo Build it first with:
     echo   cargo build --release -p victory --features xess
     echo Or with diagnostics:

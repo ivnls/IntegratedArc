@@ -1,0 +1,8 @@
+# suncascades: the sun's tiled shadow cascades, rendered in compute (run log 5.26)
+# CS_ShadowRenderTiledCascades: ~180-213 ms of ~500 ms of card time a frame on the MTL iGPU
+191ecaed66eea3b1
+# CS_ShadowRenderTiledCascadesAlphaPPPC
+d7db57731ada919b
+# CS_ShadowUnifiedClearRaster: the clear goes with the render, or a skipped frame has no shadows
+0c028454b58543f0
+

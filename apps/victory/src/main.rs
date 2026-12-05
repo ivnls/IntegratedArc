@@ -6,6 +6,8 @@
 #[cfg(windows)]
 mod bink;
 mod census;
+#[cfg(windows)]
+mod hooks;
 mod inspect;
 #[cfg(windows)]
 mod prebuild;
@@ -20,7 +22,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
 #[command(
-    name = "victory",
+    name = "integratedarc",
     version,
     about = "Run an Xbox Series title natively on Windows"
 )]
