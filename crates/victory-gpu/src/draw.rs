@@ -776,19 +776,100 @@ impl State {
             return 0;
         }
         // The title address of the buffer view at that dword of the table.
-        let address = match self.roots_ref(compute).get(usize::from(slot)) {
+        let root = self.roots_ref(compute).get(usize::from(slot));
+        let address = match root {
             Some(&Root::Table(table)) => crate::descriptor::view(table + u64::from(dword) * 4)
-                .and_then(|view| crate::descriptor::host::buffer_range(&view))
-                .map_or(0, |range| range.0),
+                .and_then(|view| {
+                    crate::descriptor::host::buffer_range(&view)
+                        .map(|range| range.0)
+                        // An acceleration structure names its address itself (§5.9).
+                        .or_else(|| crate::descriptor::acceleration_structure(&view))
+                })
+                .unwrap_or(0),
             _ => 0,
         };
         if address == 0 {
+            // H2 (§5.7): is (slot, dword) a descriptor the title left null, or
+            // one the layer holds but cannot name as a buffer? The first few
+            // answers are enough to tell them apart.
+            static MISSING: AtomicU64 = AtomicU64::new(0);
+            let seen = MISSING.fetch_add(1, Ordering::Relaxed) + 1;
+            if seen <= 8 {
+                let handle = match root {
+                    Some(&Root::Table(table)) => Some(table + u64::from(dword) * 4),
+                    _ => None,
+                };
+                let record = handle.and_then(crate::descriptor::view_record);
+                let words = record.as_ref().map(|r| r.words);
+                let tagged = record.as_ref().map(|r| r.tagged);
+                let in_heap = handle.is_some_and(|h| self.heap_of(h).is_some());
+                let range = record
+                    .as_ref()
+                    .and_then(|r| r.view.as_ref().and_then(crate::descriptor::host::buffer_range));
+                tracing::warn!(
+                    slot,
+                    dword,
+                    seen,
+                    compute,
+                    pipeline = format_args!("{:#x}", self.pipeline),
+                    root = ?root,
+                    handle = ?handle,
+                    in_heap,
+                    words = ?words,
+                    tagged = ?tagged,
+                    record = ?record,
+                    range = ?range,
+                    "H2 diagnostic: a shader takes the address of a buffer view that is not there"
+                );
+            }
             once!(slot, dword, "a shader takes the address of a buffer view that is not there: it reads 0");
         }
         if kind == USER_VIEW_ADDRESS {
             address as u32
         } else {
             (address >> 32) as u32
+        }
+    }
+
+    /// Whether compute pipeline `p` takes the address of a ray-tracing
+    /// acceleration structure through its tables while the title's structure
+    /// builder is off (§5.9). On unless `VICTORY_RT_UNBUILT_DROP=0`.
+    fn reads_unbuilt_structure(&self, p: &HostPipeline) -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var_os("VICTORY_RT_UNBUILT_DROP").is_none_or(|v| v != "0")) {
+            return false;
+        }
+        if crate::pipeline::builder_runs() {
+            return false;
+        }
+        use victory_shader::emit::USER_VIEW_ADDRESS;
+        p.stages.iter().any(|stage| {
+            stage.translated().host.user_data.iter().any(|u| {
+                matches!(u.root, RootType::Other(kind) if kind == USER_VIEW_ADDRESS)
+                    && match self.roots_ref(true).get(usize::from(u.slot)) {
+                        Some(&Root::Table(table)) => crate::descriptor::view(table + u64::from(u.dword) * 4)
+                            .as_ref()
+                            .and_then(crate::descriptor::acceleration_structure)
+                            .is_some(),
+                        _ => false,
+                    }
+            })
+        })
+    }
+
+    /// Logs a dispatch [`Self::reads_unbuilt_structure`] left out: the first
+    /// few, then at powers of two.
+    fn note_rt_drop(&self, p: &HostPipeline, indirect: bool) {
+        static RT_DROPPED: AtomicU64 = AtomicU64::new(0);
+        let n = RT_DROPPED.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 8 || n.is_power_of_two() {
+            tracing::info!(
+                pipeline = format_args!("{:#x}", self.pipeline),
+                shaders = %p.name,
+                indirect,
+                dropped = n,
+                "dispatch reading a ray-tracing structure the builder never made, dropped (VICTORY_RT_UNBUILT_DROP=0: run)"
+            );
         }
     }
 
@@ -1662,7 +1743,7 @@ impl State {
         // Whenever VRAM has room again, re-queue any live bindless slots that
         // had to be evicted under earlier hard `!room` pressure so static room
         // geometry never stays permanently null.
-        if room && !crate::residency::vram_critical() {
+        if room && (!crate::residency::vram_critical() || crate::residency::igpu_texture_allowance()) {
             let cap = if crate::residency::vram_pressured() { 32 } else { 256 };
             host.requeue_evicted_bindless(frame, cap);
         }
@@ -1692,7 +1773,10 @@ impl State {
                 crate::residency::refresh(fresh_mem);
                 room = crate::resource::room(fresh_mem);
                 let (evicted_slots, evicted_bytes) =
-                    if (!room || crate::residency::vram_critical())
+                    // (An iGPU's textures within their allowance are not
+                    // evicted for the ceiling: `igpu_texture_allowance`.)
+                    if (!room
+                        || (crate::residency::vram_critical() && !crate::residency::igpu_texture_allowance()))
                         && reclaimed_bytes < (4 << 20)
                         && !due.is_empty()
                     {
@@ -1767,7 +1851,11 @@ impl State {
         static CATCHUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let catchup = *CATCHUP.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_CATCHUP").is_some_and(|v| v != "0"));
         let (per_frame, span) = if catchup && due.len() >= 1024 { (per_frame * 3, span * 3) } else { (per_frame, span) };
-        let base_cap = if crate::residency::is_8gb_class() {
+        // 128 MB a frame paces an 8 GB card's PCIe copies. An integrated
+        // GPU's staging is a copy within system RAM: at ~1 fps the cap left
+        // 30,000 textures waiting for minutes (Meteor Lake run log §5.17).
+        // Memory pressure still lowers it (`prefetch_limit`).
+        let base_cap = if crate::residency::is_8gb_class() && !crate::residency::is_integrated() {
             per_frame.min(128 << 20)
         } else {
             per_frame
@@ -2045,6 +2133,15 @@ impl State {
         };
         if !p.compute {
             once!("a dispatch with a graphics pipeline");
+            return;
+        }
+        // §5.9: a shader that takes the address of a ray-tracing structure
+        // while the structure builder is off would walk memory nothing
+        // built. The name-based guard (`make::match_left_out`) misses some;
+        // this catches them by what they read.
+        if self.reads_unbuilt_structure(p) {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+            self.note_rt_drop(p, false);
             return;
         }
         if !self.bind(list, p, true) {
@@ -2878,6 +2975,12 @@ impl State {
                 "pipeline mismatch (compute {}, mesh {}, topology {})",
                 p.compute, p.mesh, self.topology
             ));
+            return false;
+        }
+        // §5.9: the same guard as `dispatch`, before the argument clamp.
+        if kind == DISPATCH && self.reads_unbuilt_structure(p) {
+            self.note_rt_drop(p, true);
+            why("reads a ray-tracing structure the builder never made");
             return false;
         }
         let len = u64::from(stride) * u64::from(max.max(1));

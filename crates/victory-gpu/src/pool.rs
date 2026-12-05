@@ -471,6 +471,9 @@ pub(crate) unsafe fn texture(
                 crate::residency::allocation_error(&e);
                 tracing::warn!(error = %e, block_mib = block_size >> 20, "no block of texture memory");
             }
+            if let Some(heap) = &heap {
+                crate::host::name(heap, || "block of the texture pool".to_owned());
+            }
             heap
         })?;
     let mut made: Option<ID3D12Resource> = None;

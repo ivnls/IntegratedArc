@@ -29,6 +29,9 @@
 //! - `constant:<level>`: the constant, as beloooo's fork has it.
 //!
 //! `VICTORY_AMBIENT_SHADE=<strength>,<radius in metres>` sets the creases.
+//! `VICTORY_AMBIENT_FLOOR=<level>` (or `@floor=` in the live skip file) is
+//! the least the estimate gives, in the constant's units: a frame dark
+//! everywhere otherwise estimates darkness.
 //!
 //! The air of a room is lit by the same probes: without rays they hold the
 //! sky's light indoors too, a brown veil at sunset. `VICTORY_AMBIENT_AIR`
@@ -94,7 +97,59 @@ fn parse(set: &str) -> Set {
 
 fn set() -> Set {
     static SET: OnceLock<Set> = OnceLock::new();
-    *SET.get_or_init(|| parse(&std::env::var("VICTORY_AMBIENT").unwrap_or_default()))
+    let set = *SET.get_or_init(|| parse(&std::env::var("VICTORY_AMBIENT").unwrap_or_default()));
+    // A level given while the title runs replaces the variable's, in the
+    // same mode. (Off at the start stays off: programs are looked for then.)
+    match (set, live_level()) {
+        (Set::Estimate(_), Some(level)) => Set::Estimate(level),
+        (Set::Constant(_), Some(level)) => Set::Constant(level),
+        _ => set,
+    }
+}
+
+/// The level given while the title runs (bits of an `f32`; NaN: none), by
+/// the line `@ambient=<level>` of the file `VICTORY_SKIP_FILE` names.
+static LIVE_LEVEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x7FC0_0000);
+
+fn live_level() -> Option<f32> {
+    let v = f32::from_bits(LIVE_LEVEL.load(std::sync::atomic::Ordering::Relaxed));
+    v.is_finite().then_some(v)
+}
+
+/// The line `@ambient=<level>` (above 0, at most 8) of `text`; without one,
+/// the variable's level again. Likewise `@floor=<level>` (0 to 4) for
+/// [`least`]. (Ported from victory-rx580; the floor is ours.)
+pub(crate) fn read_live(text: &str) {
+    use std::sync::atomic::Ordering;
+    let value = |key: &str| text.lines().find_map(|l| l.trim().strip_prefix(key)?.trim().parse::<f32>().ok());
+    let given = value("@ambient=").filter(|v| v.is_finite() && *v > 0.0 && *v <= 8.0);
+    let floor = value("@floor=").filter(|v| v.is_finite() && *v >= 0.0 && *v <= 4.0);
+    let (given, floor) = (given.unwrap_or(f32::NAN), floor.unwrap_or(f32::NAN));
+    let was = (LIVE_LEVEL.swap(given.to_bits(), Ordering::Relaxed), LIVE_FLOOR.swap(floor.to_bits(), Ordering::Relaxed));
+    if was != (given.to_bits(), floor.to_bits()) {
+        tracing::info!(level = ?set(), floor = least(), "indirect light stand-in set by the live skip file");
+    }
+}
+
+/// The floor given while the title runs (bits of an `f32`; NaN: none).
+static LIVE_FLOOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x7FC0_0000);
+
+/// The least light the estimate gives any point, in the constant's units
+/// (`VICTORY_AMBIENT_FLOOR=<level>` or the live `@floor=`; 0: none): a
+/// frame that is dark everywhere otherwise estimates darkness.
+fn least() -> f32 {
+    let live = f32::from_bits(LIVE_FLOOR.load(std::sync::atomic::Ordering::Relaxed));
+    if live.is_finite() {
+        return live;
+    }
+    static SET: OnceLock<f32> = OnceLock::new();
+    *SET.get_or_init(|| {
+        std::env::var("VICTORY_AMBIENT_FLOOR")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|v: &f32| v.is_finite() && *v >= 0.0)
+            .unwrap_or(0.0)
+    })
 }
 
 /// Whether the stand-in is on: set, and the title's rays find nothing.
@@ -141,7 +196,7 @@ const SOURCE: &str = r#"
 cbuffer Set : register(b0) {
     float level; float constant; float strength; float radius;
     float near; float tan_y; uint width; uint height;
-    float follow; float most; float air; float unused;
+    float follow; float most; float air; float least;
 };
 Texture2D<float> depth : register(t0);
 // Cells: the light they send out (then, at CELLS, the slow mean), from
@@ -324,6 +379,8 @@ void raise(uint3 at : SV_DispatchThreadID) {
     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
     found = clamp(found, 0.2 * all, 2.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+    // At least the floor: a dark frame estimates a dark one.
+    found = max(found, float3(1.0, 0.98, 0.94) * least * open);
     float3 was = unpack(light[p]);
     // What the program left counts as far as it can be true: the sky's light
     // outdoors, not the blocks of other memory.
@@ -480,6 +537,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[8] = 0.04f32.to_bits();
     words[9] = 4.0f32.to_bits();
     words[10] = air().to_bits();
+    words[11] = least().to_bits();
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states

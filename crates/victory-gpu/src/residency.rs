@@ -69,6 +69,15 @@ pub(crate) fn is_8gb_class() -> bool {
     vram > 0 && vram <= CLASS_8GB_MAX
 }
 
+/// True when the adapter reports under 1 GiB of dedicated memory: an
+/// integrated GPU (Meteor Lake reports 128 MiB), whose "video memory" is
+/// system RAM. It also passes [`is_8gb_class`], whose memory-saving
+/// defaults suit it, but limits that pace copies over PCIe do not apply.
+pub(crate) fn is_integrated() -> bool {
+    let vram = ADAPTER_VRAM_BYTES.load(Ordering::Relaxed);
+    vram > 0 && vram < GIB
+}
+
 /// Optional explicit VRAM ceiling override in bytes (`VICTORY_VRAM_CEILING_MB`).
 fn configured_vram_ceiling() -> Option<u64> {
     static OVERRIDE: OnceLock<Option<u64>> = OnceLock::new();
@@ -239,10 +248,29 @@ pub(crate) fn admit_texture_pass(bake: bool) -> bool {
     if now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) {
         return false;
     }
-    if !bake && vram_critical() {
+    if !bake && vram_critical() && !igpu_texture_allowance() {
         return false;
     }
     has_upload_reserve(sample_commit(now), bake)
+}
+
+/// On an integrated GPU, whether the textures the title fills are still
+/// within their own allowance (`VICTORY_IGPU_TEXTURE_MB`, default 768; 0:
+/// none), which the card ceiling's critical state does not stop or evict.
+/// There everything the layer allocates counts as card memory: the world
+/// began at 4,775 MiB with 119 MiB of textures, past a 4,608 MiB ceiling, and
+/// no texture was admitted for the rest of the run (black scenery, run log
+/// §5.24). The host-RAM gates (commit reserve, `upload_refused`) still apply.
+pub(crate) fn igpu_texture_allowance() -> bool {
+    static BYTES: OnceLock<u64> = OnceLock::new();
+    let bytes = *BYTES.get_or_init(|| {
+        std::env::var("VICTORY_IGPU_TEXTURE_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(768)
+            << 20
+    });
+    is_integrated() && crate::resource::KINDS[1].load(Ordering::Relaxed) < bytes
 }
 
 /// Whether the staging allocator may commit a brand-new OS upload buffer
@@ -336,6 +364,20 @@ pub(crate) fn vram_keep(dxgi_budget: u64, used: u64) -> (u64, u64) {
 pub(crate) fn refresh(video_memory: Option<[u64; 4]>) {
     if let Some([dxgi_budget, used, ..]) = video_memory {
         let (soft, hard) = vram_ceilings(dxgi_budget);
+        // H2 / change 6: what budget the card really reports, and the ceilings
+        // this layer derives from it (iGPUs report a tiny dedicated slice).
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| {
+            tracing::info!(
+                dxgi_budget_mib = dxgi_budget >> 20,
+                vram_used_mib = used >> 20,
+                dedicated_mib = ADAPTER_VRAM_BYTES.load(Ordering::Relaxed) >> 20,
+                soft_ceiling_mib = soft >> 20,
+                hard_ceiling_mib = hard >> 20,
+                is_8gb_class = is_8gb_class(),
+                "the card's local budget and the residency ceilings it sets"
+            );
+        });
         // Subtract immediately reusable free texture-pool space, matching
         // `resource::room()` so `vram_critical()` and `room()` never deadlock
         // in opposite states.
