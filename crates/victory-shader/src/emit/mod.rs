@@ -189,6 +189,24 @@ pub fn pixel_loop_budget() -> u32 {
 /// The loop limit without an override: 2^20.
 pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
 
+thread_local! {
+    /// Back edges whose iteration cap leaves through `ret`, counted on the
+    /// translating thread ([`take_loop_aborts`]).
+    static LOOP_ABORTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn note_loop_abort() {
+    LOOP_ABORTS.with(|c| c.set(c.get() + 1));
+}
+
+/// How many loop back edges of the translations made on this thread since
+/// the last call leave the program through `ret` when they reach the
+/// iteration cap (instead of the loop's own exit): in a mesh or compute
+/// program those lanes never reach a later group barrier.
+pub fn take_loop_aborts() -> u32 {
+    LOOP_ABORTS.with(|c| c.replace(0))
+}
+
 /// The iteration count after which a translated loop is left, per lane and
 /// per entry into the loop: [`DEFAULT_LOOP_LIMIT`].
 ///
@@ -406,6 +424,26 @@ pub struct UserData {
 /// Translates the vertex, pixel, compute or mesh program of a console
 /// shader container.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
+    crate::ir::with_gone(stripped_gone(container), || translate_program(container))
+}
+
+/// larp's list of programs whose stripped forms walk loops on a wave with no
+/// lane left (`crates/larp-shader/src/emit/by_hash/stripped_gone.rs`,
+/// GPL-3.0-or-later), by the first 8 bytes of the container's blake3 (the
+/// layer's shader hash). `VICTORY_STRIPPED_GONE=0` turns the rule off.
+const STRIPPED_GONE: &[u64] = include!("stripped_gone.rs");
+
+fn stripped_gone(container: &[u8]) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_STRIPPED_GONE").is_none_or(|v| v != "0")) {
+        return false;
+    }
+    let h = blake3::hash(container);
+    let h = u64::from_be_bytes(h.as_bytes()[..8].try_into().expect("8 bytes"));
+    STRIPPED_GONE.contains(&h)
+}
+
+fn translate_program(container: &[u8]) -> Result<HostShader, ShaderError> {
     let c = Container::parse(container)?;
     let dxil = c
         .part(FourCC::DXIL)

@@ -12016,6 +12016,9 @@ impl<'a> Lower<'a> {
                 } else {
                     let ok = self.count_iteration(t, pred::IULT);
                     let abort = self.abort_block();
+                    // How many back edges leave through `ret` at the cap (a
+                    // post-loop barrier then waits on lanes that are gone).
+                    super::note_loop_abort();
                     Term::CondBr(ok, self.block[t].expect("reachable"), abort)
                 }
             }
