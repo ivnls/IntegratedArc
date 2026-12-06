@@ -1511,6 +1511,35 @@ the rule)** — run `204825`, timing on. The rule is therefore **off by default*
 remains larp's whole mechanism (stripping those branches too and leading a wave with no lane out
 of the region's loops in the lowering), not ported.
 
+### 5.27 The layer's own card time, and two more cuts
+
+Clean numbers (diagnostics build, no timing, standing at the spawn, cascades every 4th frame):
+the card waits for us **130–170 ms a frame** — "nothing of ours queued … while the submitting
+thread was working (the card idle behind us)", the card ~75 % busy — and our passes over copies
+in the card's memory run ~310 hash passes over ~870 pieces and 48 compare passes a frame. The
+CPU side prepares ~80–90 ms a frame (copies of title memory ~120 MB).
+
+Live cuts (run `211211`, `scripts`' new `phases.ps1` pattern: skip lines appended per phase,
+60 s each, screenshot each):
+
+| Phase | fps | Frame | Card / frame | Picture |
+| :--- | ---: | ---: | ---: | :--- |
+| base (start / end) | 1.75 / 1.84 | 575 / 546 ms | 435 / 405 ms | — |
+| `f0c91b4d2578f5bf` every 2nd frame | 1.77 | 571 ms | 411 ms | — |
+| `f0c91b4d2578f5bf` every 4th frame | 1.85 | 547 ms | 400 ms | a little brighter and hazier: exposure; not taken |
+| `0709e8356abd9082` + `e4576c6eca0f8ce3` every 2nd frame | **1.98** | 514 ms | **376 ms** | unchanged: new menu group `pair77`, default every 2nd frame |
+
+`VICTORY_WORLD_SINGLE_SUBMIT=auto` (the layer's default; the script forces 1), run `212400`:
+1.86 fps, the card still idle 146 ms a frame behind us — no gain; it engaged its anti-TDR single
+lists at world entry as meant, no failure. The script keeps 1. Still to try:
+`VICTORY_CARD_REHASH_RUNS=1` (joins the hash passes), and what the submitting thread does in
+those ~150 ms.
+
+Hair: the orange blocks are back with the sun's shadows (their absence in §5.26 was the cascades
+drawing nothing). CS_GenerateShadowMasks_HairOnly is off and they stay; a hair program run as two
+32-lane halves of a wave64 tile (larp's `Rule::WaveWide`; CS_HairTileClassify is on larp's lists)
+is the likely cause — to bisect live, then port that rule.
+
 ---
 
 ## 6. Verdict

@@ -40,6 +40,7 @@ $groups = @(
     @('water',      'Agua (pode deixar buracos)',        1),
     @('suncascades','Sombras do sol (cascatas, ~200 ms)', 4),
     @('hairshadow', 'Sombra do cabelo (~28 ms)',         0),
+    @('pair77',     'Duas passadas sem nome (~22 ms)',   2),
     @('shadow',     'Sombras principais',                1),
     @('probes',     'Sondas de luz (escurece!)',         1),
     @('probegather','Coleta das sondas (escurece!)',     1),

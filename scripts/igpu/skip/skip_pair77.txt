@@ -1,0 +1,4 @@
+# pair77: two unnamed compute programs, 77 dispatches a frame each (~11 ms each on the MTL iGPU);
+# every 2nd frame: ~30 ms less card time, no visible change standing in the cell (run log 5.27)
+0709e8356abd9082
+e4576c6eca0f8ce3
