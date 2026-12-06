@@ -85,7 +85,7 @@ fn build() -> &'static [u8; 32] {
                     "VICTORY_PS_HALVES",
                     "VICTORY_DENORM",
                     "VICTORY_NAN_GUARD",
-                    "VICTORY_STRIPPED_GONE",
+                    "VICTORY_WAVE_RULES",
                 ] {
                     bytes.extend_from_slice(name.as_bytes());
                     bytes.push(b'=');

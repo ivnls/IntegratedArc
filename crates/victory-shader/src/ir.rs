@@ -596,15 +596,11 @@ pub(crate) fn without_early_outs(p: &Program) -> Option<Program> {
     };
     let mut blocks = p.blocks.clone();
     let mut any = false;
-    for b in 0..blocks.len() {
-        let block = &mut blocks[b];
+    for block in &mut blocks {
         let Exit::Branch { taken, not_taken } = block.exit else {
             continue;
         };
-        if ends(taken)
-            && block.insts.last().is_some_and(|i| i.name() == "s_cbranch_execz")
-            && !keeps_round(p, b, taken, not_taken)
-        {
+        if ends(taken) && block.insts.last().is_some_and(|i| i.name() == "s_cbranch_execz") {
             block.insts.pop();
             block.exit = Exit::Jump(not_taken);
             any = true;
@@ -759,7 +755,7 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         if !p.blocks[b].insts.last().is_some_and(|i| i.name() == "s_cbranch_execz") {
             continue;
         }
-        if (ends(taken) || skipped(b, taken, not_taken).is_some()) && !keeps_round(p, b, taken, not_taken) {
+        if ends(taken) || skipped(b, taken, not_taken).is_some() {
             blocks[b].insts.pop();
             blocks[b].exit = Exit::Jump(not_taken);
             any = true;
@@ -774,82 +770,6 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
     link(&mut blocks);
     split_irreducible(&mut blocks).ok()?;
     Some(rename(blocks, p.wave64, p.vgprs))
-}
-
-thread_local! {
-    /// See [`gone_on`].
-    static GONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether the stripped forms of the program being translated keep the
-/// skips in front of a loop ([`keeps_round`]): for the programs larp's
-/// `STRIPPED_GONE` names (`emit::stripped_gone`). Stripped, a wave with no
-/// lane left walks the region on whatever its registers hold - scalar loads
-/// of records the console never reads, and loops to the translation's
-/// iteration limit: CS_ShadowRenderTiledCascades took 180-220 ms of the
-/// ~500 ms of card time a frame on the Meteor Lake iGPU (run log §5.26).
-pub(crate) fn gone_on() -> bool {
-    GONE.get()
-}
-
-/// Runs `f` with [`gone_on`] for the program being translated on this thread.
-pub(crate) fn with_gone<R>(on: bool, f: impl FnOnce() -> R) -> R {
-    let before = GONE.replace(on);
-    let r = f();
-    GONE.set(before);
-    r
-}
-
-/// With [`gone_on`]: whether the `s_cbranch_execz` closing block `b` (to
-/// `taken`, else `not_taken`) stays a branch because the code it skips - what
-/// is reachable from `not_taken` without passing `taken` - holds a loop. A
-/// wave with no lane left would go round it on registers the console never
-/// gave it. Kept, the branch is what the console does; a form that then
-/// cannot run as two host waves (a meeting of the group behind it) is
-/// refused by the lowering, and the next form is tried as before.
-/// (A simpler rule than larp's, which strips such branches too and leads
-/// the wave out of the region's loops, `ir::ways`, in its lowering.)
-fn keeps_round(p: &Program, b: usize, taken: usize, not_taken: usize) -> bool {
-    if !gone_on() {
-        return false;
-    }
-    let n = p.blocks.len();
-    let mut region = vec![false; n];
-    let mut stack = vec![not_taken];
-    while let Some(x) = stack.pop() {
-        if x == taken || region[x] {
-            continue;
-        }
-        region[x] = true;
-        stack.extend(p.blocks[x].exit.successors());
-    }
-    // A cycle inside the region (0 new, 1 on the stack, 2 done).
-    let mut state = vec![0u8; n];
-    for start in (0..n).filter(|&x| region[x]) {
-        if state[start] != 0 {
-            continue;
-        }
-        let mut walk = vec![(start, 0usize)];
-        state[start] = 1;
-        while let Some(top) = walk.last_mut() {
-            let (x, k) = *top;
-            top.1 += 1;
-            let next: Vec<usize> = p.blocks[x].exit.successors().into_iter().filter(|&t| region[t]).collect();
-            match next.get(k) {
-                Some(&t) if state[t] == 1 || t == b => return true,
-                Some(&t) if state[t] == 0 => {
-                    state[t] = 1;
-                    walk.push((t, 0));
-                }
-                Some(_) => {}
-                None => {
-                    state[x] = 2;
-                    walk.pop();
-                }
-            }
-        }
-    }
-    false
 }
 
 /// Placeholder before renaming.

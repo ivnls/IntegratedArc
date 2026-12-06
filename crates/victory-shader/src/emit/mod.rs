@@ -424,54 +424,6 @@ pub struct UserData {
 /// Translates the vertex, pixel, compute or mesh program of a console
 /// shader container.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
-    if !stripped_gone(container) {
-        return translate_program(container);
-    }
-    // A program the rule leaves at 64 lanes on a host of 32-lane waves (a kept skip
-    // in front of a meeting of the group) is one the host refuses: then as before.
-    // Run 203540: seven programs refused this way (the raster classification of the
-    // lighting, CS_Tree_BatchCull, ProjDecal classification) that ran without it.
-    LEFT_WIDE.set(false);
-    let kept = crate::ir::with_gone(true, || translate_program(container));
-    let wide = LEFT_WIDE.replace(false);
-    let h = blake3::hash(container).to_hex();
-    let hash = &h[..16];
-    if wide || kept.is_err() {
-        eprintln!(
-            "VIctory: shader {hash}: the skip rule {}; translated without it",
-            if wide { "left it at 64 lanes" } else { "failed" }
-        );
-        return translate_program(container);
-    }
-    eprintln!("VIctory: shader {hash}: translated with the skip rule");
-    kept
-}
-
-thread_local! {
-    /// The program [`emit`] just gave is a console wave64 compute program left at 64
-    /// lanes on a host of 32-lane waves (which refuses its pipeline).
-    static LEFT_WIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// larp's list of programs whose stripped forms walk loops on a wave with no
-/// lane left (`crates/larp-shader/src/emit/by_hash/stripped_gone.rs`,
-/// GPL-3.0-or-later), by the first 8 bytes of the container's blake3 (the
-/// layer's shader hash). Off unless `VICTORY_STRIPPED_GONE=1`: on this host the rule
-/// made the sun's cascades slower, 315-347 ms a frame against 180-224 without it
-/// (run 204825; run log 5.26).
-const STRIPPED_GONE: &[u64] = include!("stripped_gone.rs");
-
-fn stripped_gone(container: &[u8]) -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_STRIPPED_GONE").is_some_and(|v| v == "1")) {
-        return false;
-    }
-    let h = blake3::hash(container);
-    let h = u64::from_be_bytes(h.as_bytes()[..8].try_into().expect("8 bytes"));
-    STRIPPED_GONE.contains(&h)
-}
-
-fn translate_program(container: &[u8]) -> Result<HostShader, ShaderError> {
     let c = Container::parse(container)?;
     let dxil = c
         .part(FourCC::DXIL)
@@ -498,6 +450,54 @@ fn translate_program(container: &[u8]) -> Result<HostShader, ShaderError> {
     emit(&c, &native, &p, &st, &io, &res)
 }
 
+/// How a console wave64 compute program is taken on a host of 32-lane waves
+/// before the general forms ([`emit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaveRule {
+    /// The program as it is, no skip left out, with the branches around its
+    /// cross-lane code taken by the whole console wave ([`widen`]). For a
+    /// program whose wave is its unit of work (a tile): each half on its own
+    /// gives half-tile results. (The rule is larp's `WaveWide`.)
+    Wide,
+    /// The program as it is, no skip left out, each host wave on its own
+    /// ([`lower::with_local_waves`]). For programs of independent pixels that
+    /// only ask the wave whether to take more samples: a half asks for
+    /// itself. The exact form leaves every skip out, so every pixel walks
+    /// every path: ~200 ms a frame for the sun's cascades on a Meteor Lake
+    /// iGPU.
+    Local,
+}
+
+/// Programs by the first 8 bytes of their container's BLAKE3 (the hash the
+/// layer's log names them by).
+const WAVE_RULES: &[(u64, WaveRule)] = &[
+    (0x0a5ecfee6b79e13b, WaveRule::Wide),  // the hair's shadow masks
+    (0x191ecaed66eea3b1, WaveRule::Local), // the sun's cascades, per tile
+    (0xab5455fc6abb804f, WaveRule::Local), // the same, alpha
+    (0xd7db57731ada919b, WaveRule::Local), // the same, alpha, finer filter
+    (0x240cb516c1af0bc3, WaveRule::Local), // the same for hair
+    (0x1d44a723bdebbf27, WaveRule::Local),
+    (0xb4b0427232707598, WaveRule::Local),
+    (0xabd7a22106898c66, WaveRule::Local),
+];
+
+/// The rule for the program in `c`. `VICTORY_WAVE_RULES=0`: none; `all`: the
+/// [`WaveRule::Wide`] ones too, off otherwise: Intel's compiler took 111 s
+/// over the hair masks' wide form (12 s over the general one), and a title
+/// that waits 30 s for a pipeline ends itself.
+fn wave_rule(c: &Container) -> Option<WaveRule> {
+    static SET: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    let (on, wide) = *SET.get_or_init(|| {
+        let set = std::env::var("VICTORY_WAVE_RULES").unwrap_or_default();
+        (set.trim() != "0", set.trim() == "all")
+    });
+    if !on {
+        return None;
+    }
+    let h = blake3::hash(c.raw);
+    let h = u64::from_be_bytes(h.as_bytes()[..8].try_into().expect("8 bytes"));
+    WAVE_RULES.iter().find(|r| r.0 == h).map(|r| r.1).filter(|&r| wide || r != WaveRule::Wide)
+}
 /// Emits a program whose earlier stages already ran.
 pub fn emit(
     c: &Container,
@@ -552,6 +552,18 @@ pub fn emit(
                 false
             }
         };
+        // A program [`wave_rule`] names: its own form before the general ones.
+        let ruled = match wave_rule(c) {
+            Some(WaveRule::Wide) => Some(widen(c, native, p, why)),
+            Some(WaveRule::Local) => Some(lower::with_local_waves(|| emit_program(c, native, p, st, io, res))),
+            None => None,
+        };
+        if let Some(r) = ruled {
+            report("by rule", &r);
+            if done(&r) {
+                return r.map(|(shader, _)| shader);
+            }
+        }
         // The program in two other forms: without its early-outs, and
         // without any branch that only skips code no lane is left for.
         let form = |p: Option<ir::Program>| {
@@ -680,13 +692,6 @@ pub fn emit(
         }
         other => other,
     };
-    if matches!(&original, Ok((_, Some(64))))
-        && native.stage == HwStage::Cs
-        && native.wave64
-        && lower::host_max_wave() == 32
-    {
-        LEFT_WIDE.set(true);
-    }
     let original = original.map(|(shader, _)| shader);
     // Retry unsupported programs only. Threading can separate an unknown
     // register value from its apparent use on a mutually exclusive path.

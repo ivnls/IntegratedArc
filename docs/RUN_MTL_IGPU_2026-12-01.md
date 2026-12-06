@@ -1671,4 +1671,35 @@ Note: launching `victory.exe` directly (or the game outside the `.cmd`) produces
 `arc_a580_*.log` — the log file is the launcher's `Tee`, not the layer's own sink. That is
 why the 21:35–21:48 launch left a Breakpad dump but no layer log.
 
+### 5.28 The cascades' real cost, and the hair
 
+`integratedarc translate D:\x\shaders.rpf` with `VICTORY_TRANSLATE_ONLY=<hash>` and
+`VICTORY_WAVE_WHY=1` `VICTORY_HOST_MAX_WAVE=32` names a program and says which form it gets, in a
+second, without the title. The sun's cascades (`191ecaed66eea3b1`) have no loop: §5.26's
+explanation (waves walking loops) was wrong. They got "without skips, scalars followed", which
+leaves out all 161 skips, so every pixel walks every path. The `STRIPPED_GONE` rule is removed.
+
+`emit::WAVE_RULES` (`VICTORY_WAVE_RULES=0`: off) takes the seven tiled shadow programs as they
+are, each host wave on its own. Approximate: "some lane's sample is below 0" is asked per 32
+pixels instead of 64. Same spot, no timing, scene settled, cascades every frame:
+
+| | Old form (`201848`) | New form (`200918`) |
+| :--- | ---: | ---: |
+| fps, two windows | 1.36 / 0.99 | **2.06 / 2.21** |
+| Card time a frame | 595 / 841 ms | **340 / 316 ms** |
+| Cascades left out | 454 ms | 338 ms |
+| Cascades every 4th frame | 1.79 fps, 388 ms | 2.23 fps, 310 ms |
+
+They do draw: left out, the hair goes dark in both forms alike. The refused list is the same
+seven. Black patches in the yard come and go in both forms (textures). Not compared: sun shadows
+outdoors, in motion. `suncascades` is on every frame again.
+
+Hair: the blocks vanish when `191ecaed66eea3b1` is left out, so they are the tiles it lights; the
+hair masks (`0a5ecfee6b79e13b`) are not their only source. CS_VisHair (`b6df66af105d8b2d`) is among
+the refused pipelines - untested as the cause. larp's wave-wide form of the masks
+(`VICTORY_WAVE_RULES=all`) ended the title at loading three times out of three: Intel's compiler
+takes 111 s over it, the dumps show one thread in `igc64.dll`, and the title's watchdog waits
+~30 s. Compiling it beforehand with `translate --pipelines` did not help the run.
+
+larp's newer hand-made replacement shaders are the title's programs written out instruction by
+instruction: not taken (asset policy).

@@ -38,7 +38,7 @@ $groups = @(
     @('sptrace',    'Raios das sondas de tela',          0),
     @('killfx',     'Efeito de morte (evita travamento)',0),
     @('water',      'Agua (pode deixar buracos)',        1),
-    @('suncascades','Sombras do sol (cascatas, ~200 ms)', 4),
+    @('suncascades','Sombras do sol (cascatas)',          1),
     @('hairshadow', 'Sombra do cabelo (~28 ms)',         0),
     @('pair77',     'Duas passadas sem nome (~22 ms)',   2),
     @('shadow',     'Sombras principais',                1),
