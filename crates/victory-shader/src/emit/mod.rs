@@ -424,18 +424,46 @@ pub struct UserData {
 /// Translates the vertex, pixel, compute or mesh program of a console
 /// shader container.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
-    crate::ir::with_gone(stripped_gone(container), || translate_program(container))
+    if !stripped_gone(container) {
+        return translate_program(container);
+    }
+    // A program the rule leaves at 64 lanes on a host of 32-lane waves (a kept skip
+    // in front of a meeting of the group) is one the host refuses: then as before.
+    // Run 203540: seven programs refused this way (the raster classification of the
+    // lighting, CS_Tree_BatchCull, ProjDecal classification) that ran without it.
+    LEFT_WIDE.set(false);
+    let kept = crate::ir::with_gone(true, || translate_program(container));
+    let wide = LEFT_WIDE.replace(false);
+    let h = blake3::hash(container).to_hex();
+    let hash = &h[..16];
+    if wide || kept.is_err() {
+        eprintln!(
+            "VIctory: shader {hash}: the skip rule {}; translated without it",
+            if wide { "left it at 64 lanes" } else { "failed" }
+        );
+        return translate_program(container);
+    }
+    eprintln!("VIctory: shader {hash}: translated with the skip rule");
+    kept
+}
+
+thread_local! {
+    /// The program [`emit`] just gave is a console wave64 compute program left at 64
+    /// lanes on a host of 32-lane waves (which refuses its pipeline).
+    static LEFT_WIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// larp's list of programs whose stripped forms walk loops on a wave with no
 /// lane left (`crates/larp-shader/src/emit/by_hash/stripped_gone.rs`,
 /// GPL-3.0-or-later), by the first 8 bytes of the container's blake3 (the
-/// layer's shader hash). `VICTORY_STRIPPED_GONE=0` turns the rule off.
+/// layer's shader hash). Off unless `VICTORY_STRIPPED_GONE=1`: on this host the rule
+/// made the sun's cascades slower, 315-347 ms a frame against 180-224 without it
+/// (run 204825; run log 5.26).
 const STRIPPED_GONE: &[u64] = include!("stripped_gone.rs");
 
 fn stripped_gone(container: &[u8]) -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_STRIPPED_GONE").is_none_or(|v| v != "0")) {
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_STRIPPED_GONE").is_some_and(|v| v == "1")) {
         return false;
     }
     let h = blake3::hash(container);
@@ -652,6 +680,13 @@ pub fn emit(
         }
         other => other,
     };
+    if matches!(&original, Ok((_, Some(64))))
+        && native.stage == HwStage::Cs
+        && native.wave64
+        && lower::host_max_wave() == 32
+    {
+        LEFT_WIDE.set(true);
+    }
     let original = original.map(|(shader, _)| shader);
     // Retry unsupported programs only. Threading can separate an unknown
     // register value from its apparent use on a mutually exclusive path.

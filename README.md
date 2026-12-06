@@ -22,8 +22,9 @@ legally obtained title and the vendor runtimes, as upstream requires.
   account of the card's memory (diagnostics).
 - **The title's own settings** (`VICTORY_OUTPUT`, `VICTORY_GAME_SETTINGS`): a detour on its settings apply sets the
   output size (1280x720 and the title's other sizes, with the UI pool sized for it) and 86 graphics fields.
-- **Shader translation fix** for programs whose stripped forms walked loops on waves with no lane left
-  (`VICTORY_STRIPPED_GONE`): the sun's shadow cascades went from ~200 ms to under 1 ms of card time a frame.
+- **GPU profiling and cuts**: per-command card time (`GPU_TIMING`) found the sun's shadow cascades at ~200 ms of
+  ~500 ms a frame; they run every 4th frame by default (menu group `suncascades`). An experimental translation
+  rule for them (`VICTORY_STRIPPED_GONE=1`, after larp's list) is off: on this host it made them slower.
 - **Live tuning**: a skip file re-read while the game runs (passes off or every Nth frame, indirect-light level and
   floor, texture size) and a console menu for it (`scripts/igpu/menu.ps1`).
 - **DirectStorage on mapped memory**, an indirect-light stand-in with a floor, and a launcher for the iGPU

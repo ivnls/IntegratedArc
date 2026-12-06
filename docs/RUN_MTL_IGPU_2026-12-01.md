@@ -1496,6 +1496,21 @@ top: `f0c91b4d2578f5bf` 43 ms (exposure-like, needed), `0709e8356abd9082` / `e45
 ~11 ms each (77 dispatches), the cascades' clear 7 ms, ProjDecalResolve 7 ms; ~100 ms of card
 time are the layer's own lists (copies, preludes), not the title's commands.
 
+**Correction — the gain above was not real.** The host's next run (`203540`, release) showed
+seven pipelines refused that ran before the rule: CS_CalcRasterClassificationListCounts and
+CS_WriteRasterClassificationResults (the lists of work the cascades rasterize), CS_Tree_BatchCull
+(both), ProjDecalReduceClassification (both) and `a1bf269d5b19f025`. The rule had left them at 64
+lanes (a kept skip in front of a meeting of the group) and the host refuses wave64 programs. With
+the classification gone, the cascades had nothing to draw: that was the "under 1 ms", the
+"291 ms a frame", the hair without blocks and the cell in shade. A fallback (`emit::translate`:
+a program the rule leaves at 64 lanes is translated without it; `LEFT_WIDE`, logged per program)
+brought the refused list back to the seven of before the rule exactly; then, with the
+classification running, CS_ShadowRenderTiledCascades took **315–347 ms a frame (180–224 without
+the rule)** — run `204825`, timing on. The rule is therefore **off by default**
+(`VICTORY_STRIPPED_GONE=1` to try it) and `suncascades` is back to every 4th frame. The real fix
+remains larp's whole mechanism (stripping those branches too and leading a wave with no lane out
+of the region's loops in the lowering), not ported.
+
 ---
 
 ## 6. Verdict
