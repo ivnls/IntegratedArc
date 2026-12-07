@@ -383,7 +383,7 @@ fn sweep() {
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = now_ms();
     let last = LAST.load(Ordering::Relaxed);
-    if now < last + 1000
+    if now < last + sweep_every_ms()
         || LAST
             .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_err()
@@ -394,6 +394,11 @@ fn sweep() {
     crate::residency::refresh(video_memory);
     emergency_reclaim(video_memory);
     enqueue_sweep_work(video_memory);
+}
+
+/// Four times a second while an iGPU's memory runs out.
+fn sweep_every_ms() -> u64 {
+    if crate::residency::starved() { 250 } else { 1000 }
 }
 
 fn enqueue_sweep_work(video_memory: Option<[u64; 4]>) {
@@ -8043,7 +8048,7 @@ impl Host {
         if !behind {
             sweep();
             SWEPT.store(now_ms(), Ordering::Relaxed);
-        } else if late_free_present() && now_ms() > SWEPT.load(Ordering::Relaxed) + 1500 {
+        } else if late_free_present() && now_ms() > SWEPT.load(Ordering::Relaxed) + sweep_every_ms() * 3 / 2 {
             // With the present sent ahead nothing else brings a moment
             // with nothing in the air: one is made for the sweep.
             SYNC_ORIGINS[2].fetch_add(1, Ordering::Relaxed);

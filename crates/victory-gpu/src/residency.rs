@@ -380,6 +380,23 @@ pub(crate) fn admit_texture_pass(bake: bool) -> bool {
     has_upload_reserve(sample_commit(now), bake)
 }
 
+/// An iGPU near the end of what Windows gives it: [`starved`].
+static STARVED: AtomicBool = AtomicBool::new(false);
+
+/// The next state of [`starved`]: from 900 MiB left until 1,200 MiB are.
+fn next_starved(was: bool, budget: u64, used: u64) -> bool {
+    budget > 0 && budget.saturating_sub(used) < if was { 1200 * MIB } else { 900 * MIB }
+}
+
+/// Whether an iGPU is close to its DXGI budget, past which a command list
+/// fails to close and the run ends. While moving through the world the card's
+/// memory grew by up to 800 MB within seconds (5,700 to 7,687 of 7,630 MiB in
+/// two minutes, run log 5.31): then the sweep runs four times a second, idle
+/// copies of title memory go at once and no texture is admitted.
+pub(crate) fn starved() -> bool {
+    STARVED.load(Ordering::Relaxed)
+}
+
 /// On an integrated GPU, whether the textures the title fills are still
 /// within their own allowance (`VICTORY_IGPU_TEXTURE_MB`, default 768; 0:
 /// none), which the card ceiling's critical state does not stop or evict.
@@ -396,7 +413,7 @@ pub(crate) fn igpu_texture_allowance() -> bool {
             .unwrap_or(768)
             << 20
     });
-    is_integrated() && crate::resource::KINDS[1].load(Ordering::Relaxed) < bytes
+    is_integrated() && !starved() && crate::resource::KINDS[1].load(Ordering::Relaxed) < bytes
 }
 
 /// Whether the staging allocator may commit a brand-new OS upload buffer
@@ -696,6 +713,25 @@ pub(crate) fn refresh(video_memory: Option<[u64; 4]>) {
             .saturating_sub(crate::pool::texture_room())
             .saturating_sub(crate::tiles::free_bytes());
         VRAM_HEADROOM.store(hard.saturating_sub(used), Ordering::Relaxed);
+        let was = starved();
+        let now = is_integrated() && next_starved(was, dxgi_budget, used);
+        STARVED.store(now, Ordering::Relaxed);
+        if now != was {
+            let (windows, window_bytes) = crate::shadow::windows();
+            tracing::warn!(
+                starved = now,
+                used_mib = used >> 20,
+                budget_mib = dxgi_budget >> 20,
+                copies_mib = crate::shadow::live_span_bytes() >> 20,
+                windows,
+                windows_mib = window_bytes >> 20,
+                targets_mib = crate::resource::KINDS[0].load(Ordering::Relaxed) >> 20,
+                textures_mib = crate::resource::KINDS[1].load(Ordering::Relaxed) >> 20,
+                staging_mib = crate::texture::live_staging_bytes() >> 20,
+                scratch_mib = crate::host::ALIVE[4].load(Ordering::Relaxed) >> 20,
+                "the iGPU's memory is close to its budget (starved=false: no longer)"
+            );
+        }
         let was_vram = vram_pressured();
         let was_critical = vram_critical();
         let (now_pressured, now_critical) =
@@ -840,6 +876,18 @@ pub(crate) fn prefetch_limit(
 
 #[cfg(test)]
 mod tests {
+    /// Starved from 900 MiB left, until 1,200 MiB are again.
+    #[test]
+    fn starved_has_a_gap() {
+        let budget = 7600 << 20;
+        assert!(!super::next_starved(false, budget, 6600 << 20));
+        assert!(super::next_starved(false, budget, 6800 << 20));
+        assert!(super::next_starved(true, budget, 6600 << 20));
+        assert!(!super::next_starved(true, budget, 6300 << 20));
+        assert!(super::next_starved(false, budget, 7700 << 20));
+        assert!(!super::next_starved(false, 0, 0));
+    }
+
     use super::*;
 
     #[test]

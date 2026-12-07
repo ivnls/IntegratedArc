@@ -1793,7 +1793,9 @@ pub(crate) fn let_go_idle() {
             // asked for as the world streams in stood at 2.6-2.8 GB, and a
             // list failed to close for want of memory (run log 5.24).
             let pressed = crate::residency::vram_pressured() || crate::residency::vram_critical();
-            let (idle_ms, idle_frames) = if pressed {
+            let (idle_ms, idle_frames) = if crate::residency::starved() {
+                (0, 1)
+            } else if pressed {
                 (crate::residency::ram_idle_ms().min(500), 1)
             } else {
                 (crate::residency::ram_idle_ms(), IDLE_FRAMES)
@@ -1825,6 +1827,14 @@ pub(crate) fn let_go_idle() {
         crate::host::retire(shadow);
     }
     trim_snapshot_pool_to(idle_snapshot_pool_limit());
+}
+
+/// The windows of memory outside buffers (each copy once) and their bytes.
+pub(crate) fn windows() -> (u64, u64) {
+    let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = std::collections::HashSet::new();
+    let bytes = loose.values().filter(|s| seen.insert(Arc::as_ptr(s) as usize)).map(|s| s.len).sum();
+    (seen.len() as u64, bytes)
 }
 
 /// For the memory line: host copies alive and their bytes, of them the
