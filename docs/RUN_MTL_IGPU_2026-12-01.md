@@ -1745,3 +1745,25 @@ The idle time fell ~15 ms; fps stayed within the spread of the runs. `LATE_WAIT`
 nothing) and the launcher's `LATE_WAIT=0` overridden. `222336` ended in a page fault inside freed
 memory (DRED allocation type 40) with 8 submissions in the air; what was freed too soon is not
 known. Off.
+
+### 5.31 Upstream da943cf merged; the memory of the way into the open world
+
+Upstream's release (card fed ahead, 8 recording threads, pool-gated textures) with this fork's
+iGPU parts. Alone it let no texture in on this host (25 MB, 41,000 slots due: its pool gate) and
+hung once; merged, standing at the save: **4.7 fps** (was 2.3-2.6), no failure in 18 and 12 min.
+
+The hair's blocks: the title computes the sun in full resolution for tiles with hair
+(`CS_ShadowRenderTiledCascades`) and in a checkerboard for all others (`...CascadesCB*`), which
+`VICTORY_SKIP_TILED_SHADOWS` left out on Intel. With the per-host-wave rule they compile in 5-9 s
+and the sun lights the whole scene.
+
+Played (`013322`, `020224`): both ended in the cutscene before the open world with `0x8007000E`, the
+card at 7,687 of 7,630 MiB. The growth is windows of title memory (2,245, 3,474 MiB). Now, under
+900 MiB left (`residency::starved`), the sweep runs four times a second and drops idle windows at
+once; it won back 490-940 MB three times in the second run, then all were in use.
+
+| `WINDOW_KB`, at the save | All copies | Card | Peak, loading | fps |
+| :--- | ---: | ---: | ---: | ---: |
+| 1024 (`021925`) | 2,571 MiB | 5,537 MiB | 6,658 MiB | 5.1 |
+| **256** (`022443`) | 2,193 MiB | 5,190 MiB | 6,088 MiB | 4.9 |
+| 64 (`023001`) | 2,067 MiB | 5,086 MiB | 5,954 MiB | 4.3 |

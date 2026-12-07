@@ -102,7 +102,7 @@ $settings = [ordered]@{
     VRAM_CEILING_MB = "$CeilingMB"
     TEXTURE_CATCHUP = '1'
     # fewer host copies of title memory (5.22)
-    WINDOW_KB = '1024'
+    WINDOW_KB = '256'
     WINDOW_TAILS = '1'
     KEEP_FREED = '0'
     KEEP_SNAPSHOTS_MB = '64'

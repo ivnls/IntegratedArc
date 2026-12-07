@@ -1837,6 +1837,23 @@ pub(crate) fn windows() -> (u64, u64) {
     (seen.len() as u64, bytes)
 }
 
+/// For the frame profile: the windows by kind, asked for with a length and
+/// without: how many, their MiB, and the MiB between the lowest and the
+/// highest byte ever asked for in each.
+pub(crate) fn window_use() -> [[u64; 3]; 2] {
+    let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = std::collections::HashSet::new();
+    let mut out = [[0u64; 3]; 2];
+    for s in loose.values().filter(|s| seen.insert(Arc::as_ptr(s) as usize)) {
+        let k = &mut out[usize::from(s.unsized_asks.load(Ordering::Relaxed) != 0)];
+        let (low, high) = (s.asked[0].load(Ordering::Relaxed), s.asked[1].load(Ordering::Relaxed));
+        k[0] += 1;
+        k[1] += s.len;
+        k[2] += high.saturating_sub(low).min(s.len);
+    }
+    out.map(|k| [k[0], k[1] >> 20, k[2] >> 20])
+}
+
 /// For the memory line: host copies alive and their bytes, of them the
 /// windows of memory outside buffers and their bytes, and the snapshot
 /// buffers kept for reuse and the bytes they reserve.

@@ -789,6 +789,13 @@ fn emit_report(
         "  Card shadow buffers: {:6} MiB | CompactionScratch: {scratch_live_mb} MiB | XeSS: ~{xess_mb} MiB",
         shadow_card_mb
     );
+    let [sized, whole] = crate::shadow::window_use();
+    let _ = writeln!(
+        out,
+        "  title windows: with a length {} ({} MiB, {} asked for) | without {} ({} MiB, {} asked for) | all copies {} MiB",
+        sized[0], sized[1], sized[2], whole[0], whole[1], whole[2],
+        crate::shadow::live_span_bytes() >> 20
+    );
     let _ = writeln!(
         out,
         "  pool.rs heaps:       {:6} total (held={pool_held_mb}/{pool_committed_mb} MiB) | {pool_sparse} half-empty (<25% used) | {rest_count} waiting in REST ({} MiB)",
