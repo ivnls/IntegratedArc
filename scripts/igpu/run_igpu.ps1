@@ -103,8 +103,8 @@ $settings = [ordered]@{
     TEXTURE_CATCHUP = '1'
     # fewer host copies of title memory (5.22)
     WINDOW_KB = '256'
-    # a lost card names the command it stopped in
-    D3D12_DRED = '1'
+    # 1: a lost card names the command it stopped in; fps went from ~4.7 to ~3.9 (-Env "D3D12_DRED=1")
+    D3D12_DRED = '0'
     WINDOW_TAILS = '1'
     KEEP_FREED = '0'
     KEEP_SNAPSHOTS_MB = '64'
