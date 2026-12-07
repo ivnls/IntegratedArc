@@ -111,6 +111,15 @@ pub(crate) fn xess_vram_reserve() -> u64 {
     configured_xess_vram_reserve().unwrap_or_else(|| XESS_VRAM_RESERVE_BYTES.load(Ordering::Relaxed))
 }
 
+/// True when the adapter reports under 1 GiB of dedicated memory: an
+/// integrated GPU (Meteor Lake reports 128 MiB), whose "video memory" is
+/// system RAM. It also passes [`is_8gb_class`], whose memory-saving
+/// defaults suit it, but limits that pace copies over PCIe do not apply.
+pub(crate) fn is_integrated() -> bool {
+    let vram = ADAPTER_VRAM_BYTES.load(Ordering::Relaxed);
+    vram > 0 && vram < GIB
+}
+
 /// Optional explicit VRAM ceiling override in bytes (`VICTORY_VRAM_CEILING_MB`).
 fn configured_vram_ceiling() -> Option<u64> {
     static OVERRIDE: OnceLock<Option<u64>> = OnceLock::new();
@@ -365,10 +374,29 @@ pub(crate) fn admit_texture_pass(bake: bool) -> bool {
     if now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) {
         return false;
     }
-    if !bake && vram_critical() {
+    if !bake && vram_critical() && !igpu_texture_allowance() {
         return false;
     }
     has_upload_reserve(sample_commit(now), bake)
+}
+
+/// On an integrated GPU, whether the textures the title fills are still
+/// within their own allowance (`VICTORY_IGPU_TEXTURE_MB`, default 768; 0:
+/// none), which the card ceiling's critical state does not stop or evict.
+/// There everything the layer allocates counts as card memory: the world
+/// began at 4,775 MiB with 119 MiB of textures, past a 4,608 MiB ceiling, and
+/// no texture was admitted for the rest of the run (black scenery, run log
+/// §5.24). The host-RAM gates (commit reserve, `upload_refused`) still apply.
+pub(crate) fn igpu_texture_allowance() -> bool {
+    static BYTES: OnceLock<u64> = OnceLock::new();
+    let bytes = *BYTES.get_or_init(|| {
+        std::env::var("VICTORY_IGPU_TEXTURE_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(768)
+            << 20
+    });
+    is_integrated() && crate::resource::KINDS[1].load(Ordering::Relaxed) < bytes
 }
 
 /// Whether the staging allocator may commit a brand-new OS upload buffer

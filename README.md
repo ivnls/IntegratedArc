@@ -1,17 +1,49 @@
-<p align="center"><img src="docs/klbf/logo.svg" width="110" alt="VIctory Arc Port"></p>
-<h1 align="center">VIctory — Intel Arc (Xe-HPG) &amp; Windows 10 Agility SDK Fork</h1>
+<h1 align="center">IntegratedArc</h1>
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-0078D6" alt="Windows 10 / 11 x64">
-  <img src="https://img.shields.io/badge/primary%20target-Intel%20Arc%20A580%208%20GB-0068B5" alt="Intel Arc A580 8 GB">
-  <img src="https://img.shields.io/badge/D3D12-Agility%20SDK%201.620%20%2B%20DXC%201.9-2ea44f" alt="Agility SDK 1.620 + DXC 1.9">
-  <img src="https://img.shields.io/badge/upscaler-Intel%20XeSS%202%20(XMX)%20%2B%20XeLL-0068B5" alt="Intel XeSS 2 + XeLL">
+  <img src="https://img.shields.io/badge/target-Intel%20Arc%20integrated%20(Meteor%20Lake)-0068B5" alt="Intel Arc integrated graphics">
+  <img src="https://img.shields.io/badge/upscaler-Intel%20XeSS%202%20%2B%20XeLL-0068B5" alt="Intel XeSS 2 + XeLL">
   <img src="https://img.shields.io/badge/license-GPL--3.0-555" alt="GPL-3.0">
 </p>
 
 <p align="center">
-  <b>An open-source Xbox Series X|S (Scarlett) GDK &amp; D3D12.X compatibility layer for Windows PCs, actively ported and stress-tested for Intel Arc (Xe-HPG / Alchemist) GPUs on Windows 10 with DirectX 12 Agility SDK, DXC 1.8/1.9, and optional Intel XeSS-SR (XMX) + XeLL.</b>
+  <b>An Xbox Series X|S (Scarlett) compatibility layer for Windows, tuned to run on Intel Arc <i>integrated</i> graphics (Meteor Lake, Core Ultra) with 16 GB of shared memory.</b>
 </p>
 
+IntegratedArc is a fork of the [VIctory Intel Arc port](https://github.com/MRSEEO/VIctory-Intel-Arc), itself a fork of
+[VIctory](https://github.com/Marvisak/VIctory). Where that port targets an 8 GB Arc A580, IntegratedArc targets an iGPU
+whose "video memory" is the PC's own RAM. **No game files or proprietary DLLs are included**: you supply your own
+legally obtained title and the vendor runtimes, as upstream requires.
+
+### What it adds
+
+- **Shared-memory budgeting for iGPUs**: a texture allowance of its own past the card ceiling, deeper mip drops (down
+  to 128 px), title-memory windows shared between descriptor slots, sooner release under pressure, and a per-kind
+  account of the card's memory (diagnostics).
+- **The title's own settings** (`VICTORY_OUTPUT`, `VICTORY_GAME_SETTINGS`): a detour on its settings apply sets the
+  output size (1280x720 and the title's other sizes, with the UI pool sized for it) and 86 graphics fields.
+- **The sun's shadow cascades, translated per pixel** (`VICTORY_WAVE_RULES`): the general form for 32-lane waves
+  leaves every skip out, so each pixel walked every path (~200 ms of card time a frame); keeping the skips made them
+  nearly free, 1.0-1.4 to 2.1-2.2 fps at the test spot.
+- **Live tuning**: a skip file re-read while the game runs (passes off or every Nth frame, indirect-light level and
+  floor, texture size) and a console menu for it (`scripts/igpu/menu.ps1`).
+- **DirectStorage on mapped memory**, an indirect-light stand-in with a floor, and a launcher for the iGPU
+  (`scripts/igpu/run_igpu.ps1`).
+
+The run log (`docs/RUN_MTL_IGPU_2026-12-01.md`) records every measurement behind these choices.
+
+### Credits
+
+- [VIctory](https://github.com/Marvisak/VIctory) and the [VIctory Intel Arc port](https://github.com/MRSEEO/VIctory-Intel-Arc), the base of this project.
+- [larp](https://github.com/gamingwithhomie/larp): the detours, the map of the title's settings block and UI pool, and
+  the list of programs behind the shader translation fix.
+- victory-rx580: the live skip file, skip groups and quality patches. Each port names its source where it lies.
+
+All of it is GPL-3.0-or-later, as is IntegratedArc ([LICENSE](LICENSE)).
+
+---
+
+## The base: VIctory Intel Arc port
 This repository runs **any legally obtained Xbox Series X|S (Scarlett) title** natively on Windows by translating console runtime APIs (`kernelx`, `xgameruntime`, DirectStorage, `d3d12_xs` -> host D3D12) and compiling RDNA2 console shaders to Shader Model 6.6 DXIL.
 
 While the upstream forks primarily targeted high-VRAM AMD RDNA3/4 and NVIDIA RTX 40/50 cards on Windows 11, this fork focuses on **Intel Arc A580 8 GB (Xe-HPG, 8 MB L2, 1M descriptor heap cap, no hardware FP64 / barycentrics / 64-bit typed atomics) on Windows 10**, while keeping full compatibility with AMD and NVIDIA GPUs.

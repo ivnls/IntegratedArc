@@ -703,6 +703,18 @@ fn log_memory() {
             WALKING.store(false, Relaxed);
         }
     }
+    {
+        // What the card's memory in use is, by what each object was made
+        // for (`host::tally`), and what no named object accounts for:
+        // pipelines' code, descriptor heaps, command allocators, the driver's.
+        let (kinds, named) = crate::host::tally::line();
+        tracing::info!(
+            "card memory by named kind: {:.0} MB named of {:.0} MB in use, {:.0} MB not named; {kinds}",
+            mb(named),
+            mb(card[1]),
+            mb(card[1].saturating_sub(named)),
+        );
+    }
     let kept = crate::pipeline::kept();
     tracing::info!(
         "memory kept beside the lines below: {} shader containers {:.0} MB, {} translations \

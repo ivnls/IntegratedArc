@@ -1317,7 +1317,8 @@ pub(crate) fn drop_mips_setting() -> u32 {
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
         {
-            return v.min(4);
+            // 5: 4096 px down to 128 (an iGPU sharing 16 GB, run log 5.24).
+            return v.min(5);
         }
         if crate::residency::is_8gb_class() { 2 } else { 0 }
     })
@@ -1331,6 +1332,12 @@ pub(crate) fn drop_mips_setting() -> u32 {
 /// while `2048` shrinks to `1024` (1 mip) and `4096` shrinks to `1024` (2 mips).
 #[cfg(windows)]
 fn drop_mips_max_dim() -> u64 {
+    // A size given while the title runs (`@texmax=`), for textures made from
+    // then on; otherwise the variable's.
+    let live = LIVE_MAX_DIM.load(std::sync::atomic::Ordering::Relaxed);
+    if live >= 128 {
+        return live;
+    }
     static MAX_DIM: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *MAX_DIM.get_or_init(|| {
         std::env::var("VICTORY_TEXTURE_MAX_DIM")
@@ -1340,6 +1347,23 @@ fn drop_mips_max_dim() -> u64 {
             .filter(|&v| v >= 128)
             .unwrap_or(1024)
     })
+}
+
+/// The largest texture side given while the title runs (0: none), by the
+/// line `@texmax=<pixels>` of the file `VICTORY_SKIP_FILE` names.
+#[cfg(windows)]
+static LIVE_MAX_DIM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The line `@texmax=<pixels>` (128 or more) of `text`; without one, the
+/// variable's size again. (Ported from victory-rx580.)
+#[cfg(windows)]
+pub(crate) fn read_live_max(text: &str) {
+    let given = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("@texmax=")?.trim().parse::<u64>().ok())
+        .filter(|&v| v >= 128)
+        .unwrap_or(0);
+    LIVE_MAX_DIM.store(given, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Computes how many top mips to drop for `desc` under `drop` with the default
@@ -2243,6 +2267,9 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
     {
         return false;
     }
+    if crate::residency::igpu_texture_allowance() {
+        return true;
+    }
     let fallback_ok = || {
         if filled < texture_floor_bytes(None) {
             return true;
@@ -2517,7 +2544,16 @@ pub(crate) fn let_go_idle() {
             )
         });
     }
-    purge_stale_placed();
+    // Every five seconds: it asks Windows about the memory of each idle
+    // placed texture, 10 ms of every frame on the submitting thread with the
+    // once-a-second sweep (run log 5.30). What it drops has been idle for at
+    // least as long.
+    static PURGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    if now >= PURGED.load(Relaxed) + 5_000 {
+        PURGED.store(now, Relaxed);
+        purge_stale_placed();
+    }
 }
 
 /// Minimum texture footprint (bytes) eligible for live bindless LRU eviction
@@ -5609,6 +5645,13 @@ float4 lit() : SV_Target { return 1.0; }
 
         // Render targets / UAV textures are never dropped.
         assert_eq!(drop_mips_base_for(&make(2048, 2048, 12, 28, 1), 2), 0);
+
+        // Five dropped to a 128 px largest side: 4096 -> 128; a 2048x1024 stops
+        // where its short side would fall under 128 (256x128); with 256 px the
+        // same five stop at 256.
+        assert_eq!(drop_mips_base_with_max_dim(&world4k, 5, 128), 5);
+        assert_eq!(drop_mips_base_with_max_dim(&make(2048, 1024, 12, 98, 0), 5, 128), 3);
+        assert_eq!(drop_mips_base_with_max_dim(&world4k, 5, 256), 4);
     }
 
     #[cfg(windows)]

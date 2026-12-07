@@ -1789,13 +1789,21 @@ pub(crate) fn let_go_idle() {
         if map.is_empty() {
             Vec::new()
         } else {
-            let idle_ms = crate::residency::ram_idle_ms();
+            // With the card's memory pressed, sooner: on an iGPU the windows
+            // asked for as the world streams in stood at 2.6-2.8 GB, and a
+            // list failed to close for want of memory (run log 5.24).
+            let pressed = crate::residency::vram_pressured() || crate::residency::vram_critical();
+            let (idle_ms, idle_frames) = if pressed {
+                (crate::residency::ram_idle_ms().min(500), 1)
+            } else {
+                (crate::residency::ram_idle_ms(), IDLE_FRAMES)
+            };
             let idle: Vec<(u64, u64)> = map
                 .iter()
                 .filter(|(_, s)| {
                     Arc::strong_count(s) == 1
                         && !s.has_card_owned.load(Ordering::Acquire)
-                        && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, IDLE_FRAMES)
+                        && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, idle_frames)
                         && crate::host::references(&s.buffer) == 1
                 })
                 .map(|(key, _)| *key)
@@ -4268,6 +4276,30 @@ fn holder(windows: impl Iterator<Item = (u64, u64)>, address: u64, end: u64) -> 
         .max_by_key(|&(start, bytes)| (bytes, std::cmp::Reverse(start)))
 }
 
+/// Of `windows` ((start, bytes), id), the one an ask of `[address, end)`
+/// that must find the same window at every look takes ([`share`]): the
+/// oldest (lowest id) that holds the whole range.
+fn oldest_holder(windows: impl Iterator<Item = ((u64, u64), u64)>, address: u64, end: u64) -> Option<(u64, u64)> {
+    windows
+        .filter(|&((start, bytes), _)| start <= address && start + bytes >= end)
+        .min_by_key(|&(_, id)| id)
+        .map(|(key, _)| key)
+}
+
+/// Whether asks that must find the same window again (descriptor slots,
+/// [`find`]) share a window already there that holds them instead of each
+/// making the window of its own range on the grid. On a 1 MiB grid the
+/// same memory asked for with different ranges lay in several windows,
+/// each a copy: 2,748 MB of windows over 1,790 MB of title memory (run log
+/// §5.24). The oldest holder is a stable choice: the slot keeps that
+/// window's buffer, so it stays (`let_go_idle`), and a window made later is
+/// never older, so the pass that brings the slot up to date finds the same
+/// one. `VICTORY_WINDOW_SHARE=0`: every such ask its own window, as before.
+fn share() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOW_SHARE").is_none_or(|v| v != "0"))
+}
+
 /// Whether windows may be smaller than their 4 MiB cell (a finer grid, or
 /// tails): only then is there more than one window to choose from.
 fn fine() -> bool {
@@ -4326,6 +4358,11 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         // the ask then makes its own).
         let there = map.range((cell, 0)..=(address, u64::MAX)).map(|(key, _)| *key);
         holder(there, address, end).unwrap_or(named)
+    } else if fine() && !unsized_ask && share() {
+        // An ask that must find the same window again (a descriptor slot's):
+        // the oldest window there that holds it, else its own ([`share`]).
+        let there = map.range((cell, 0)..=(address, u64::MAX)).map(|(key, s)| (*key, s.id));
+        oldest_holder(there, address, end).unwrap_or(named)
     } else {
         named
     };
@@ -4398,7 +4435,26 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
 
 #[cfg(test)]
 mod window_tests {
-    use super::{WINDOW, cover, grid, holder, longest_tail, tail_of, window_of};
+    use super::{WINDOW, cover, grid, holder, longest_tail, oldest_holder, tail_of, window_of};
+
+    /// A slot's ask takes the oldest window that holds it, so a longer one
+    /// made later does not change what the slot's pass finds.
+    #[test]
+    fn a_slot_ask_takes_the_oldest_window_that_holds_it() {
+        let cell = 0xd_1200_0000u64;
+        let (ask, end) = (cell + 0x9_0000, cell + 0xb_0000);
+        assert_eq!(oldest_holder([].into_iter(), ask, end), None);
+        let there = [
+            ((cell, 0x10_0000), 7),             // holds it
+            ((cell + 0x8_0000, 0x2_0000), 3),   // older, holds only a part
+            ((cell, 0x20_0000), 9),             // holds it, longer, newer
+            ((cell + 0x4_0000, 0x10_0000), 5),  // holds it, oldest that does
+        ];
+        assert_eq!(oldest_holder(there.into_iter(), ask, end), Some((cell + 0x4_0000, 0x10_0000)));
+        // A newer, longer window does not take the ask from it.
+        let more = there.into_iter().chain([((cell, 0x40_0000), 12)]);
+        assert_eq!(oldest_holder(more, ask, end), Some((cell + 0x4_0000, 0x10_0000)));
+    }
 
     /// An ask that may take any window takes the longest that holds all of
     /// it, and none that holds only a part.

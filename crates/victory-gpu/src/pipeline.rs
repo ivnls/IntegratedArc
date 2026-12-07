@@ -168,7 +168,9 @@ impl Shader {
     pub(crate) fn translated(&self) -> Option<&Translated> {
         self.translated
             .get_or_init(|| {
+                let _ = victory_shader::emit::take_loop_aborts();
                 let done = translate(&self.container);
+                let loop_aborts = victory_shader::emit::take_loop_aborts();
                 // `VICTORY_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
                 // translated (`.dxil`), by the hash crash reports name it with
                 if let Some(dir) = std::env::var_os("VICTORY_SHADER_SAVE") {
@@ -190,6 +192,7 @@ impl Shader {
                         hash = %self.hash,
                         user_data = t.host.user_data.len(),
                         samplers = t.host.samplers.len(),
+                        loop_aborts,
                         "shader translated"
                     ),
                     Err(e) => tracing::warn!(
@@ -389,6 +392,10 @@ struct Pipeline {
     /// One of the ray-tracing structure builder's ([`Builder`]).
     #[cfg(windows)]
     builder: bool,
+    /// [`live_every`]'s answer for this pipeline, and for which reading of
+    /// the live skip file: `reading << 4 | every` (0: not asked yet).
+    #[cfg(windows)]
+    live_skip: std::sync::atomic::AtomicU32,
 }
 const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
 
@@ -514,7 +521,109 @@ pub(crate) fn is_skipped(this: This) -> bool {
         return false;
     }
     let p = pipeline(this);
-    skipped_shader(&p.shaders).is_some() || library::crashed(&p.host.key) || library::bad(&p.host.key)
+    if skipped_shader(&p.shaders).is_some() || library::crashed(&p.host.key) || library::bad(&p.host.key) {
+        return true;
+    }
+    match live_every(p) {
+        0 => true,
+        1 => false,
+        n => !crate::frame::current().is_multiple_of(u64::from(n)),
+    }
+}
+
+/// `VICTORY_SKIP_FILE=<path>`: a file of shader hashes looked at twice a
+/// second while the title runs, so passes can be switched off (or to every
+/// 2nd..15th frame) without a restart. Lines: `#` comments; `%<n>` sets how
+/// many frames each following hash runs once in (`%0`: never, the default);
+/// any 16-digit hex word is a hash. `@ambient=<level>` and
+/// `@texmax=<pixels>` lines change those values too. Unlike
+/// `VICTORY_SKIP_PIPELINES`, a hash here is still made into a host pipeline,
+/// so a pass switched back on draws at once. (Ported from victory-rx580.)
+#[cfg(windows)]
+static LIVE_SKIPS: std::sync::RwLock<Option<HashMap<String, u32>>> = std::sync::RwLock::new(None);
+/// Which reading of the file [`LIVE_SKIPS`] holds (0: none yet).
+#[cfg(windows)]
+static LIVE_READ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The live skip file's hashes and, for each, one frame in how many it runs
+/// in (0: never). Of a hash named twice the less it runs counts.
+#[cfg(windows)]
+fn parse_live_skips(text: &str) -> HashMap<String, u32> {
+    let mut all = HashMap::new();
+    let mut every = 0;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('#') || line.starts_with('@') {
+            continue;
+        }
+        if let Some(n) = line.strip_prefix('%') {
+            every = n.trim().parse().ok().filter(|n| (2..=15).contains(n)).unwrap_or(0);
+            continue;
+        }
+        let words = line.split(|c: char| !c.is_ascii_alphanumeric());
+        for hash in words.filter(|w| w.len() == 16 && w.bytes().all(|b| b.is_ascii_hexdigit())) {
+            let e = all.entry(hash.to_ascii_lowercase()).or_insert(every);
+            *e = if *e == 0 || every == 0 { 0 } else { every.max(*e) };
+        }
+    }
+    all
+}
+
+/// Starts watching the live skip file at the first call; the reading now.
+#[cfg(windows)]
+fn live_read() -> u32 {
+    static BEGUN: std::sync::Once = std::sync::Once::new();
+    BEGUN.call_once(|| {
+        let Some(file) = std::env::var_os("VICTORY_SKIP_FILE").filter(|v| !v.is_empty()) else {
+            return;
+        };
+        let set = |text: &str| {
+            let all = parse_live_skips(text);
+            crate::ambient::read_live(text);
+            crate::resource::read_live_max(text);
+            tracing::info!(shaders = all.len(), "draws and dispatches left out by the live skip file (VICTORY_SKIP_FILE)");
+            *LIVE_SKIPS.write().unwrap_or_else(|e| e.into_inner()) = Some(all);
+            // Kept below 2^28: the reading shares a word with `every`.
+            let next = LIVE_READ.load(std::sync::atomic::Ordering::Relaxed) % 0x0FFF_FFFF + 1;
+            LIVE_READ.store(next, std::sync::atomic::Ordering::Release);
+        };
+        let mut last = std::fs::read_to_string(&file).unwrap_or_default();
+        set(&last);
+        let watched = std::thread::Builder::new().name("victory-skips".to_owned()).spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            if text != last {
+                set(&text);
+                last = text;
+            }
+        });
+        if let Err(e) = watched {
+            tracing::warn!(error = %e, "the file of VICTORY_SKIP_FILE is not looked at again");
+        }
+    });
+    LIVE_READ.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// One frame in how many `p` runs in by the live skip file: 1 always, 0
+/// never. Kept on the pipeline for as long as the file is unchanged.
+#[cfg(windows)]
+fn live_every(p: &Pipeline) -> u32 {
+    use std::sync::atomic::Ordering;
+    let read = live_read();
+    if read == 0 {
+        return 1;
+    }
+    let kept = p.live_skip.load(Ordering::Relaxed);
+    if kept >> 4 == read {
+        return kept & 15;
+    }
+    let every = LIVE_SKIPS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|skips| p.shaders.iter().find_map(|s| skips.get(&s.hash).copied()))
+        .map_or(1, |every| every);
+    p.live_skip.store(read << 4 | every, Ordering::Relaxed);
+    every
 }
 
 /// Counts a draw or dispatch of `this` intentionally skipped or dropped
@@ -679,6 +788,8 @@ fn hand_out_with_origin(
         host,
         #[cfg(windows)]
         builder,
+        #[cfg(windows)]
+        live_skip: std::sync::atomic::AtomicU32::new(0),
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
     });
@@ -1079,6 +1190,21 @@ pub fn wanted_early(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn live_skips_read_groups_rates_and_comments() {
+        let text = "# fog\n%0\n0123456789ABCDEF\n@ambient=1.5\n%4\naaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbb\n\
+                    %2\naaaaaaaaaaaaaaaa\n%9\n0123456789abcdef\n%1\ncccccccccccccccc\nshort 0123\n";
+        let all = super::parse_live_skips(text);
+        // Off (%0) wins over any rate; of two rates the rarer counts.
+        assert_eq!(all.get("0123456789abcdef"), Some(&0));
+        assert_eq!(all.get("aaaaaaaaaaaaaaaa"), Some(&4));
+        assert_eq!(all.get("bbbbbbbbbbbbbbbb"), Some(&4));
+        // `%1` is out of range: those hashes are off.
+        assert_eq!(all.get("cccccccccccccccc"), Some(&0));
+        assert_eq!(all.len(), 4);
+    }
+
     #[cfg(all(windows, feature = "diagnostics"))]
     #[test]
     fn skip_hashes_accepts_full_hashes_only() {

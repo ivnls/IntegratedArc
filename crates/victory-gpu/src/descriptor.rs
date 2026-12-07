@@ -1519,6 +1519,40 @@ pub(crate) fn view(handle: u64) -> Option<View> {
     view_at(i, generation)
 }
 
+/// The title address of a ray-tracing acceleration structure view
+/// (`D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE`: no resource,
+/// the structure's address in the description), if `view` is one (§5.9).
+pub(crate) fn acceleration_structure(view: &View) -> Option<u64> {
+    match view {
+        View::Shader(0, Some(desc)) if desc[1] == 11 => Some(u64::from(desc[4]) | u64::from(desc[5]) << 32),
+        _ => None,
+    }
+}
+
+/// The raw record at `handle`, for telling a title's own (null) descriptor
+/// from a view the layer failed to resolve (`draw::host_word`'s H2 probe).
+#[derive(Debug)]
+pub(crate) struct ViewRecord {
+    pub words: [u32; 3],
+    pub tagged: bool,
+    pub view: Option<View>,
+}
+
+/// The record words at `handle` and the view they name, if any.
+pub(crate) fn view_record(handle: u64) -> Option<ViewRecord> {
+    if handle == 0 {
+        return None;
+    }
+    // SAFETY: the handle is a descriptor slot the title passes back.
+    let words = unsafe { (handle as *const [u32; 3]).read_unaligned() };
+    let tagged = words[0] == VIEW_TAG;
+    Some(ViewRecord {
+        words,
+        tagged,
+        view: if tagged { view_at(words[1], words[2]) } else { None },
+    })
+}
+
 /// A description of `N` words, if the title passes one.
 fn words<const N: usize>(desc: *const [u32; N]) -> Option<[u32; N]> {
     // SAFETY: the title passes a description or null.

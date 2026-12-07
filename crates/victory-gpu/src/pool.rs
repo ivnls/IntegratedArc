@@ -1000,7 +1000,10 @@ pub(crate) unsafe fn texture(
         Err(pending) => {
             if gate() {
                 let mem = crate::host::host().and_then(|h| h.video_memory());
-                if !crate::resource::block_room_for(mem, pending, block_size) {
+                // (An iGPU's textures have an allowance of their own.)
+                if !crate::residency::igpu_texture_allowance()
+                    && !crate::resource::block_room_for(mem, pending, block_size)
+                {
                     let mut pool = lock(&TEXTURES);
                     pool.pending_growth -= block_size;
                     pool.budget_retry_at[tier_idx] = tick.saturating_add(250);

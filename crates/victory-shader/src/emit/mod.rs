@@ -194,6 +194,24 @@ pub fn pixel_loop_budget() -> u32 {
 /// The loop limit without an override: 2^20.
 pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
 
+thread_local! {
+    /// Back edges whose iteration cap leaves through `ret`, counted on the
+    /// translating thread ([`take_loop_aborts`]).
+    static LOOP_ABORTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn note_loop_abort() {
+    LOOP_ABORTS.with(|c| c.set(c.get() + 1));
+}
+
+/// How many loop back edges of the translations made on this thread since
+/// the last call leave the program through `ret` when they reach the
+/// iteration cap (instead of the loop's own exit): in a mesh or compute
+/// program those lanes never reach a later group barrier.
+pub fn take_loop_aborts() -> u32 {
+    LOOP_ABORTS.with(|c| c.replace(0))
+}
+
 /// The iteration count after which a translated loop is left, per lane and
 /// per entry into the loop: [`DEFAULT_LOOP_LIMIT`].
 ///
@@ -767,6 +785,60 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
     emit(&c, &native, &p, &st, &io, &res)
 }
 
+/// How a console wave64 compute program is taken on a host of 32-lane waves
+/// before the general forms ([`emit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaveRule {
+    /// The program as it is, no skip left out, with the branches around its
+    /// cross-lane code taken by the whole console wave ([`widen`]). For a
+    /// program whose wave is its unit of work (a tile): each half on its own
+    /// gives half-tile results. (The rule is larp's `WaveWide`.)
+    Wide,
+    /// The program as it is, no skip left out, each host wave on its own
+    /// ([`lower::with_local_waves`]). For programs of independent pixels that
+    /// only ask the wave whether to take more samples: a half asks for
+    /// itself. The exact form leaves every skip out, so every pixel walks
+    /// every path: ~200 ms a frame for the sun's cascades on a Meteor Lake
+    /// iGPU.
+    Local,
+}
+
+/// Programs by the first 8 bytes of their container's BLAKE3 (the hash the
+/// layer's log names them by).
+const WAVE_RULES: &[(u64, WaveRule)] = &[
+    (0x0a5ecfee6b79e13b, WaveRule::Wide),  // the hair's shadow masks
+    (0x191ecaed66eea3b1, WaveRule::Local), // the sun's cascades, per tile
+    (0xab5455fc6abb804f, WaveRule::Local), // the same, alpha
+    (0xd7db57731ada919b, WaveRule::Local), // the same, alpha, finer filter
+    (0x240cb516c1af0bc3, WaveRule::Local), // the same for hair
+    (0x1d44a723bdebbf27, WaveRule::Local),
+    (0xb4b0427232707598, WaveRule::Local),
+    (0xabd7a22106898c66, WaveRule::Local),
+    (0xbe6ce5d849d51127, WaveRule::Local), // checkerboard: all tiles without hair
+    (0x20b78ee12ecdb57d, WaveRule::Local),
+    (0x922e1d0ee1e19a85, WaveRule::Local),
+    (0xf133e35efed2a48a, WaveRule::Local),
+    (0xce79e9eba7ae0348, WaveRule::Local), // full resolution, finer filter
+];
+
+/// The rule for the program in `c`. `VICTORY_WAVE_RULES=0`: none; `all`: the
+/// [`WaveRule::Wide`] ones too, off otherwise: Intel's compiler took 111 s
+/// over the hair masks' wide form (12 s over the general one), and a title
+/// that waits 30 s for a pipeline ends itself.
+fn wave_rule(c: &Container) -> Option<WaveRule> {
+    static SET: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    let (on, wide) = *SET.get_or_init(|| {
+        let set = std::env::var("VICTORY_WAVE_RULES").unwrap_or_default();
+        (set.trim() != "0", set.trim() == "all")
+    });
+    if !on {
+        return None;
+    }
+    let h = blake3::hash(c.raw);
+    let h = u64::from_be_bytes(h.as_bytes()[..8].try_into().expect("8 bytes"));
+    WAVE_RULES.iter().find(|r| r.0 == h).map(|r| r.1).filter(|&r| wide || r != WaveRule::Wide)
+}
+
 /// Emits a program whose earlier stages already ran.
 pub fn emit(
     c: &Container,
@@ -845,6 +917,18 @@ fn emit_inner(
                 false
             }
         };
+        // A program [`wave_rule`] names: its own form before the general ones.
+        let ruled = match wave_rule(c) {
+            Some(WaveRule::Wide) => Some(widen(c, native, p, why, usize::MAX)),
+            Some(WaveRule::Local) => Some(lower::with_local_waves(|| emit_program(c, native, p, st, io, res))),
+            None => None,
+        };
+        if let Some(r) = ruled {
+            report("by rule", &r);
+            if done(&r) {
+                return r;
+            }
+        }
         // The program in two other forms: without its early-outs, and
         // without any branch that only skips code no lane is left for.
         let form = |p: Option<ir::Program>| {

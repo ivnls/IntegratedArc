@@ -1,0 +1,3 @@
+# hairshadow: CS_GenerateShadowMasks_HairOnly (~28 ms a frame on the MTL iGPU; no visible change when left out, run log 5.26)
+0a5ecfee6b79e13b
+

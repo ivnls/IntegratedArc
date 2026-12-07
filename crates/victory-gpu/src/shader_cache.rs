@@ -118,6 +118,7 @@ fn build() -> [u8; 32] {
             "VICTORY_DENORM",
             "VICTORY_NAN_GUARD",
             "VICTORY_BVH_BUILDER",
+            "VICTORY_WAVE_RULES",
             "VICTORY_WIDE_SAFE",
             "VICTORY_WAVE_AGNOSTIC_GROUP",
             "VICTORY_WATER_TILE_APPEND",

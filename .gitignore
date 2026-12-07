@@ -81,3 +81,11 @@ Thumbs.db
 /docs/_ref_arc_docs/
 /D3D12/
 /xess/
+
+# Other projects kept beside this one for reference only (their own repositories and
+# licences); what was ported from them is in the source, credited where it lies.
+/larp/
+/victory-rx580/
+/VIctory-xmem/
+/ReVictory-RDNA3/
+/agility/

@@ -1228,7 +1228,11 @@ fn create() -> windows::core::Result<Host> {
                     .position(|&c| c == 0)
                     .unwrap_or(desc.Description.len())],
             );
-            let (soft, hard) = crate::residency::vram_ceilings(desc.DedicatedVideoMemory as u64);
+            // No DXGI budget is sampled yet at adapter creation, so this line
+            // reports the theoretical ceilings only. Passing the dedicated
+            // slice here would be read as a 128 MiB budget on iGPUs and print
+            // 128 MiB ceilings that the runtime never uses (§5.9, run 10).
+            let (soft, hard) = crate::residency::vram_ceilings(0);
             tracing::info!(
                 adapter = %name,
                 vendor = format_args!("{:#06x}", desc.VendorId),
@@ -2810,11 +2814,172 @@ fn timing() -> bool {
 /// Names a host object for the device-removed report, which names the
 /// allocations a page fault hit (when DRED or Intel Breadcrumbs are enabled).
 pub(crate) fn name(object: &impl Interface, text: impl FnOnce() -> String) {
+    #[cfg(feature = "diagnostics")]
+    let text = {
+        let text = text();
+        tally::note(object, &text);
+        move || text
+    };
     if (dred_on() || crate::igdext::breadcrumbs_requested())
         && let Ok(object) = object.cast::<ID3D12Object>()
     {
         // SAFETY: a plain call on a live object.
         let _ = unsafe { object.SetName(&windows::core::HSTRING::from(text())) };
+    }
+}
+
+/// Host memory by what it was made for (diagnostics): every object
+/// [`name`] names is counted under its name without the numbers in it, for
+/// as long as it lives. A small object of ours rides on it as private data,
+/// which D3D12 releases when the object goes, and takes its bytes off the
+/// count then. On an iGPU the card's memory in use is the PC's (run log
+/// §5.24: 2.2 GB of it was not itemized by the memory line).
+#[cfg(feature = "diagnostics")]
+pub(crate) mod tally {
+    use std::ffi::c_void;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_HEAP_PROPERTIES, ID3D12DescriptorHeap, ID3D12Heap, ID3D12Object, ID3D12PipelineState, ID3D12Resource,
+    };
+    use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface};
+
+    /// By kind: its name, objects alive, bytes alive.
+    static KINDS: Mutex<Vec<(String, u64, u64)>> = Mutex::new(Vec::new());
+    /// Our private data's key.
+    const KEY: GUID = GUID::from_u128(0x5a1e_7a11_0c0f_4e2b_9d3a_6b7c_8d9e_0f12);
+
+    #[repr(C)]
+    struct Tag {
+        vtbl: *const IUnknown_Vtbl,
+        refs: AtomicU32,
+        kind: usize,
+        bytes: u64,
+    }
+
+    static VTBL: IUnknown_Vtbl = IUnknown_Vtbl { QueryInterface: query, AddRef: add_ref, Release: release };
+
+    unsafe extern "system" fn query(this: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+        if out.is_null() || iid.is_null() {
+            return windows::Win32::Foundation::E_POINTER;
+        }
+        // SAFETY: the caller's pointers (checked above); `this` is a Tag.
+        unsafe {
+            if *iid == IUnknown::IID {
+                add_ref(this);
+                *out = this;
+                return HRESULT(0);
+            }
+            *out = std::ptr::null_mut();
+        }
+        windows::Win32::Foundation::E_NOINTERFACE
+    }
+
+    unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
+        // SAFETY: `this` is a live Tag.
+        unsafe { (*this.cast::<Tag>()).refs.fetch_add(1, Ordering::Relaxed) + 1 }
+    }
+
+    unsafe extern "system" fn release(this: *mut c_void) -> u32 {
+        // SAFETY: `this` is a live Tag until its last reference goes.
+        let left = unsafe { (*this.cast::<Tag>()).refs.fetch_sub(1, Ordering::AcqRel) - 1 };
+        if left == 0 {
+            // SAFETY: made by `Box::into_raw` in `note`; the last reference.
+            let tag = unsafe { Box::from_raw(this.cast::<Tag>()) };
+            let mut kinds = KINDS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(k) = kinds.get_mut(tag.kind) {
+                k.1 = k.1.saturating_sub(1);
+                k.2 = k.2.saturating_sub(tag.bytes);
+            }
+        }
+        left
+    }
+
+    /// `text` without the words that hold digits (addresses, sizes, formats).
+    fn kind_of(text: &str) -> String {
+        let words: Vec<&str> = text
+            .split_whitespace()
+            .filter(|w| !w.bytes().any(|b| b.is_ascii_digit()) && !w.starts_with('['))
+            .collect();
+        if words.is_empty() { "unnamed".to_owned() } else { words.join(" ") }
+    }
+
+    pub(super) fn note(object: &impl Interface, text: &str) {
+        let (mut kind, bytes) = if let Ok(r) = object.cast::<ID3D12Resource>() {
+            let Some(host) = super::host() else { return };
+            // SAFETY: plain queries on a live resource.
+            let (desc, committed) = unsafe {
+                let mut props = D3D12_HEAP_PROPERTIES::default();
+                (r.GetDesc(), r.GetHeapProperties(Some(&mut props), None).is_ok())
+            };
+            // SAFETY: a plain query.
+            let size = unsafe { host.device.GetResourceAllocationInfo(0, &[desc]) }.SizeInBytes;
+            let kind = kind_of(text);
+            // A placed resource's bytes are its heap's, counted with the heap.
+            (if committed { kind } else { format!("{kind} (placed)") }, if size == u64::MAX { 0 } else { size })
+        } else if let Ok(h) = object.cast::<ID3D12Heap>() {
+            // SAFETY: a plain query on a live heap.
+            (format!("{} (heap)", kind_of(text)), unsafe { h.GetDesc() }.SizeInBytes)
+        } else if object.cast::<ID3D12PipelineState>().is_ok() {
+            ("pipelines".to_owned(), 0)
+        } else if let Ok(h) = object.cast::<ID3D12DescriptorHeap>() {
+            let Some(host) = super::host() else { return };
+            // SAFETY: plain queries on a live heap and the device.
+            let (desc, step) = unsafe {
+                let desc = h.GetDesc();
+                (desc, host.device.GetDescriptorHandleIncrementSize(desc.Type))
+            };
+            (format!("{} (descriptors)", kind_of(text)), u64::from(desc.NumDescriptors) * u64::from(step))
+        } else {
+            (kind_of(text), 0)
+        };
+        if kind.is_empty() {
+            kind = "unnamed".to_owned();
+        }
+        let Ok(object) = object.cast::<ID3D12Object>() else { return };
+        let at = {
+            let mut kinds = KINDS.lock().unwrap_or_else(|e| e.into_inner());
+            let at = kinds.iter().position(|k| k.0 == kind).unwrap_or_else(|| {
+                kinds.push((kind, 0, 0));
+                kinds.len() - 1
+            });
+            kinds[at].1 += 1;
+            kinds[at].2 += bytes;
+            at
+        };
+        let tag = Box::into_raw(Box::new(Tag { vtbl: &VTBL, refs: AtomicU32::new(1), kind: at, bytes }));
+        // SAFETY: a Tag is an IUnknown with one reference, which this takes.
+        let unknown = unsafe { IUnknown::from_raw(tag.cast()) };
+        // SAFETY: a plain call on a live object; it holds its own reference.
+        // Named twice, the first tag is released, and its bytes with it.
+        let _ = unsafe { object.SetPrivateDataInterface(&KEY, &unknown) };
+    }
+
+    /// The kinds alive, the biggest first: "kind: n objects MB", and the
+    /// bytes of all but placed resources (their heaps hold their bytes).
+    pub(crate) fn line() -> (String, u64) {
+        let mut kinds: Vec<(String, u64, u64)> =
+            KINDS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|k| k.1 > 0).cloned().collect();
+        kinds.sort_by_key(|k| std::cmp::Reverse(k.2));
+        let total = kinds.iter().filter(|k| !k.0.ends_with("(placed)")).map(|k| k.2).sum();
+        let text = kinds
+            .iter()
+            .take(24)
+            .map(|(name, n, bytes)| format!("{name}: {n} {} MB", bytes >> 20))
+            .collect::<Vec<_>>()
+            .join("; ");
+        (text, total)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn kinds_leave_out_numbers() {
+            assert_eq!(super::kind_of("title memory 0xd12000000+0x100000 on the card"), "title memory on the card");
+            assert_eq!(super::kind_of("texture 1024x1024 f98 flags 0x0 base 2 (pooled)"), "texture flags base (pooled)");
+            assert_eq!(super::kind_of("0x10 4096"), "unnamed");
+        }
     }
 }
 
@@ -12730,7 +12895,7 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | KLBF Lab (VIctory) {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        let text = format!(" | IntegratedArc {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,

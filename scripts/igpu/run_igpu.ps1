@@ -1,0 +1,138 @@
+# Runs the title on the Meteor Lake iGPU with everything that proved to help
+# (docs/RUN_MTL_IGPU_2026-12-01.md, sections 5.14-5.23). For the host to play:
+# no scripted keys, release build, no frame capture.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\igpu\run_igpu.ps1
+#   ... -TextureMax 512 -CeilingMB 4096      (the previous, less tight setting)
+#   ... -Ambient 1.0                         (the indirect-light stand-in's level)
+#   ... -FreshSave                           (move the progress saves aside first)
+#   ... -NoMenu                              (do not open the console menu, menu.ps1)
+#
+# The passes left out, the indirect-light level and the largest texture size
+# are set live by menu.ps1 (the file VICTORY_SKIP_FILE names); -Ambient and
+# -TextureMax are the starting values the menu's own state overrides.
+param(
+    [string]$GameExe = 'D:\x\game_scarlett_master.exe',
+    [int]$TextureMax = 128,
+    [int]$CeilingMB = 4608,
+    # Textures the title fills, on an iGPU, past the ceiling (residency::igpu_texture_allowance).
+    [int]$TextureMB = 640,
+    # The title's output (its own settings block, apps/victory/src/hooks.rs; one of
+    # 3840x2160 2560x1440 1920x1080 1664x936 1280x720). The window is 1280x720.
+    [string]$Output = '1280x720',
+    # Render scale of the output (empty: 540 lines, 960x540 at 16:9).
+    [string]$RenderScale = '',
+    # The title's own graphics settings, key=value,... (hooks.rs FIELDS; 'none': the title's).
+    [string]$GameSettings = 'igpu',
+    # Scripted keys for unattended runs (VICTORY_KEYS: seconds:key,...).
+    [string]$Keys = '',
+    # Extra layer variables, NAME=value;NAME=value (without the VICTORY_ prefix).
+    [string]$Env = '',
+    [string]$Ambient = '1.5',
+    [switch]$FreshSave,
+    [switch]$NoMenu,
+    # The diagnostics build (target\diagbuild): slower, logs memory and the texture queue.
+    [switch]$Diag
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+if (-not (Test-Path $GameExe)) { throw "game not found: $GameExe" }
+if (Get-Process integratedarc, victory -ErrorAction SilentlyContinue) { throw 'the game is already running' }
+
+if ($Output -notmatch '^(\d+)x(\d+)$') { throw "-Output WxH, not $Output" }
+if (-not $RenderScale) { $RenderScale = (540 / [int]$Matches[2]).ToString('0.####', [Globalization.CultureInfo]::InvariantCulture) }
+# 'igpu': less of what costs memory and card time on this host (run log 5.25).
+if ($GameSettings -eq 'igpu') {
+    $GameSettings = 'hair_gpu_memory_budget=0,vehicle_hd_count=0,texture_streaming_quality=0,' +
+        'ped_max_texture_quality=0,ped_prop_max_texture_quality=0,vehicle_max_texture_quality=0,weapon_max_texture_quality=0,' +
+        'volumetrics_quality=0,volumetrics_lighting_quality=0,reflection_quality=0,mirror_quality=0,particle_quality=0,' +
+        'water_reflection_res_x=256,water_reflection_res_y=128,decoration_resolution_shift=2,grass_lod=0.5,motion_blur=off'
+} elseif ($GameSettings -eq 'igpu-fast') {
+    # 'igpu' and less of what costs card time (the title's Series S values in run log 5.25).
+    $GameSettings = 'hair_gpu_memory_budget=0,vehicle_hd_count=0,texture_streaming_quality=0,' +
+        'ped_max_texture_quality=0,ped_prop_max_texture_quality=0,vehicle_max_texture_quality=0,weapon_max_texture_quality=0,' +
+        'volumetrics_quality=0,volumetrics_lighting_quality=0,reflection_quality=0,mirror_quality=0,particle_quality=0,' +
+        'water_reflection_res_x=256,water_reflection_res_y=128,decoration_resolution_shift=2,grass_lod=0.5,motion_blur=off,' +
+        'global_illumination_quality=0,lighting_quality=0,directional_shadow_quality=0,shadow_soft_shadows=0,shadow_particle_shadows=off,' +
+        'subsurface_scatter_quality=0,alpha_transmission=0,deepsurface_quality=0,pom_quality=0,fur_display_quality=0,' +
+        'water_lighting_quality=0,water_reflection_ssr=off,water_simulation_quality=0,water_surface_wave_sim_quality=0,' +
+        'ssro_sample_count=1,decal_quality=1,lens_flares_screen_res_div_exponent=3'
+} elseif ($GameSettings -eq 'none') { $GameSettings = '' }
+"output $Output, render scale $RenderScale; game settings: $(if ($GameSettings) { $GameSettings } else { 'the title''s' })"
+
+if ($FreshSave) {
+    $saves = Join-Path $env:LOCALAPPDATA 'victory\data\7952987A\saves\0009000000000001\00000000-0000-0000-0000-00007952987a'
+    $bak = Join-Path $env:LOCALAPPDATA ("victory\data\7952987A\saves-backup-{0:yyyyMMdd-HHmmss}" -f (Get-Date))
+    New-Item -ItemType Directory -Force $bak | Out-Null
+    Get-ChildItem $saves -Directory | Where-Object { $_.Name -like 'SARC*' -or $_.Name -like 'Player~*' } |
+        ForEach-Object { Move-Item $_.FullName (Join-Path $bak $_.Name); "save moved aside: $($_.Name) -> $bak" }
+}
+
+Get-ChildItem Env:VICTORY_* | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+$settings = [ordered]@{
+    # release build; pipelines made fresh (the library hangs on this driver, 5.20)
+    EXE = Join-Path $root $(if ($Diag) { 'target\diagbuild\release\integratedarc.exe' } else { 'target\release\integratedarc.exe' })
+    PIPELINE_LIBRARY = '0'
+    NO_PAUSE = '1'
+    # 720p, one list per submission, XeSS on (without it the console FSR4 output is black, 5.16)
+    DISPLAY_MODE = '1280x720'
+    # (auto: several lists at once but in shader bursts, so the card is fed ahead, 5.31)
+    WORLD_SINGLE_SUBMIT = 'auto'
+    CARD_BUFFERS_MB = '512'
+    CARD_WINDOWS_MB = '0'
+    DSTORAGE_STAGING_MB = '64'
+    # copies of title memory on several threads, fewer hash passes (5.30)
+    WIDE_REFRESH = '1'
+    WIDE_MERGE = '1'
+    CARD_REHASH_RUNS = '1'
+    # The title renders at 2/3 of its 1920x1080 output on Series S (1280x720);
+    # half is 960x540, XeSS still upscaling to 1080p (run.rs `ffx_scale`).
+    FFX_SCALE = "$RenderScale"
+    OUTPUT = $(if ($Output -eq '1920x1080') { '' } else { $Output })
+    GAME_SETTINGS = $GameSettings
+    KEYS = $Keys
+    # textures and card memory (on an iGPU the card's memory is system RAM)
+    # On an iGPU everything the layer allocates counts as card memory: at a 3,072 MiB
+    # ceiling it was past it 45 s into the world, and no texture was admitted after
+    # (5.24: 46,700 slots due, 185 MB of textures). Textures at 256 px cost little.
+    # Up to 5 top mips dropped, so 4096 px reaches 128 (2, the default, stops at 1024).
+    TEXTURE_DROP_MIPS = '5'
+    IGPU_TEXTURE_MB = "$TextureMB"
+    TEXTURE_MAX_DIM = "$TextureMax"
+    VRAM_CEILING_MB = "$CeilingMB"
+    TEXTURE_CATCHUP = '1'
+    # fewer host copies of title memory (5.22)
+    WINDOW_KB = '1024'
+    WINDOW_TAILS = '1'
+    KEEP_FREED = '0'
+    KEEP_SNAPSHOTS_MB = '64'
+    # indirect-light stand-in (ray tracing is off)
+    AMBIENT = $Ambient
+    # cuts (5.19): victory-rx580's quality patches; its skip groups are live
+    # (menu.ps1 -> SKIP_FILE). Only the layer's own default hash stays fixed.
+    SKIP_PIPELINES = '39f0e9aeb156a61c'
+    SKIP_FILE = Join-Path $env:LOCALAPPDATA 'victory-igpu\skip.txt'
+    PATCH = (Get-Content (Join-Path $PSScriptRoot 'patch_rx580.txt') -Raw).Trim()
+}
+foreach ($k in @($settings.get_Keys())) { if ("$($settings[$k])" -ne '') { Set-Item "Env:VICTORY_$k" $settings[$k] } }
+
+# The menu writes the skip file at once (its saved state, or the defaults);
+# the game picks up every later change within half a second.
+$menu = Join-Path $PSScriptRoot 'menu.ps1'
+& powershell -NoProfile -ExecutionPolicy Bypass -File $menu -WriteOnly
+if (-not $NoMenu) {
+    Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $menu
+}
+if (-not (Test-Path $env:VICTORY_EXE)) { throw "build first: cargo build --release -p victory --features xess" }
+
+"textures <= $TextureMax px, card ceiling $CeilingMB MiB, ambient $Ambient"
+$logs = Join-Path $env:LOCALAPPDATA 'victory\logs'
+$before = @(Get-ChildItem $logs -Filter 'arc_a580_*.log' -ErrorAction SilentlyContinue | ForEach-Object FullName)
+$started = Get-Date
+Push-Location $root
+[Environment]::CurrentDirectory = $root
+foreach ($pair in ($Env -split ';' | Where-Object { $_ -match '=' })) { $n, $v = $pair -split '=', 2; Set-Item "Env:VICTORY_$($n.Trim())" $v.Trim(); "extra: VICTORY_$($n.Trim())=$($v.Trim())" }
+try { & (Join-Path $root 'launch_arc_a580.cmd') $GameExe } finally { Pop-Location }
+$log = Get-ChildItem $logs -Filter 'arc_a580_*.log' | Where-Object { $_.FullName -notin $before } |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+"ran {0:N0} min; log: {1}" -f ((Get-Date) - $started).TotalMinutes, $(if ($log) { $log.FullName } else { '(none)' })
