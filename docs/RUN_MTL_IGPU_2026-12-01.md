@@ -1767,3 +1767,14 @@ once; it won back 490-940 MB three times in the second run, then all were in use
 | 1024 (`021925`) | 2,571 MiB | 5,537 MiB | 6,658 MiB | 5.1 |
 | **256** (`022443`) | 2,193 MiB | 5,190 MiB | 6,088 MiB | 4.9 |
 | 64 (`023001`) | 2,067 MiB | 5,086 MiB | 5,954 MiB | 4.3 |
+
+### 5.32 Past the prologue
+
+`142843` lost the card (`0x887A0006`, after 7.7 ms of waiting, 1.1 GB of memory left) a second after
+a sweep that let windows go after one frame; since `a8fee77` they stay at least four. Not proven
+to be the cause. With DRED on the same scenes ran at ~3.8 fps instead of ~4.6: off by default.
+
+`151714` (`-TextureMB 384`, 26 min, closed by the host, no failure) went through the cutscene into
+the open world and played on: 3.3-6.5 fps by the minute. The card peaked at 7,366 of 7,798 MiB
+(windows and buffers 3,831 MiB), 10 times close to the budget, and fell to 5.6-5.9 GB for the
+last five minutes. The title saved at 15:37.
