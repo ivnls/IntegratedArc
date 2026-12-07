@@ -1721,3 +1721,27 @@ stopped in an indirect mesh draw of the G-buffer (`3c067b199b10fea2`, `3ec62ecab
 the shadow programs, with card memory to spare; cause not known. If it comes back, try
 `VICTORY_WINDOW_SHARE=0` (shared windows may leave stale geometry, §5.24). Not measured: the need
 while moving.
+
+### 5.30 The card waiting for the submitting thread
+
+Forms: of the 45 dearest compute programs, 40 translate directly; none of the big ones has the
+cascades' fault (§5.28).
+
+A sampling profile of the submitting thread (60 s, 8,032 samples, 447 ms a frame): ~313 ms waiting
+for the card; the rest is spread out: reading title memory through the kernel ~28 ms, the
+once-a-second sweep's `resource::let_go_idle` ~20 ms (half of it `purge_stale_placed` asking
+Windows about each placed texture), write-watch askings ~12 ms, `VirtualQuery` ~12 ms.
+
+| Run | Setting | fps (60 s windows) | Card idle behind us | End |
+| :--- | :--- | :--- | ---: | :--- |
+| `214021` | before | 2.34 2.38 2.55 2.45 | 132-137 ms | no failure |
+| `220021` | `WIDE_REFRESH` `WIDE_MERGE` `CARD_REHASH_RUNS` | 2.38 2.53 2.52 | 115-135 ms | no failure |
+| `224028` | the same, purge every 5 s (now the default) | 2.26 2.36 2.49 | 110-121 ms | no failure |
+| `222336` | the same + `LATE_WAIT=2`, `WORLD_SINGLE_SUBMIT=auto` | 2.3 at 99 s | - | card removed at 107 s |
+| `223111` | the same + `LATE_WAIT=3` `RELAY=2` | 1.8 at 59 s | - | card removed at ~61 s |
+
+The idle time fell ~15 ms; fps stayed within the spread of the runs. `LATE_WAIT` / `RELAY` need
+`WORLD_SINGLE_SUBMIT` other than 1 (with 1 nothing is sent ahead: `220809`, `221536` tested
+nothing) and the launcher's `LATE_WAIT=0` overridden. `222336` ended in a page fault inside freed
+memory (DRED allocation type 40) with 8 submissions in the air; what was freed too soon is not
+known. Off.

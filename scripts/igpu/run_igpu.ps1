@@ -77,6 +77,10 @@ $settings = [ordered]@{
     # 720p, one list per submission, XeSS on (without it the console FSR4 output is black, 5.16)
     DISPLAY_MODE = '1280x720'
     WORLD_SINGLE_SUBMIT = '1'
+    # copies of title memory on several threads, fewer hash passes (5.30)
+    WIDE_REFRESH = '1'
+    WIDE_MERGE = '1'
+    CARD_REHASH_RUNS = '1'
     # The title renders at 2/3 of its 1920x1080 output on Series S (1280x720);
     # half is 960x540, XeSS still upscaling to 1080p (run.rs `ffx_scale`).
     FFX_SCALE = "$RenderScale"

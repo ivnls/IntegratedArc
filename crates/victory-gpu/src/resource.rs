@@ -1986,7 +1986,16 @@ pub(crate) fn let_go_idle() {
             )
         });
     }
-    purge_stale_placed();
+    // Every five seconds: it asks Windows about the memory of each idle
+    // placed texture, 10 ms of every frame on the submitting thread with the
+    // once-a-second sweep (run log 5.30). What it drops has been idle for at
+    // least as long.
+    static PURGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    if now >= PURGED.load(Relaxed) + 5_000 {
+        PURGED.store(now, Relaxed);
+        purge_stale_placed();
+    }
 }
 
 /// Reclaims idle, unmapped wrapper `Resource` objects from `PLACED_TEXTURES`
