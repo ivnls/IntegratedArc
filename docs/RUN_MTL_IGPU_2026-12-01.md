@@ -1703,3 +1703,21 @@ takes 111 s over it, the dumps show one thread in `igc64.dll`, and the title's w
 
 larp's newer hand-made replacement shaders are the title's programs written out instruction by
 instruction: not taken (asset policy).
+
+### 5.29 Textures taking turns: the allowance goes to 640 MB
+
+At 512 MB the allowance was full all run and the eviction (oldest upload first, seen or not) took
+turns through live textures: 12,634 made again in 7 min, standing still (`200918`). The spot needs
+~540 MB:
+
+| Allowance | Textures, settled | Made again a minute, settled | Card peak | Run |
+| :--- | ---: | ---: | ---: | :--- |
+| 1,024 MB (`212142`) | ~540 MB | ~14 | 7,334 of 7,549 MB | 6.5 min, no failure |
+| 768 MB (`213041`) | - | - | 7,152 MB | card hung at ~75 s (`0x887A0006`) |
+| **640 MB** (`214021`) | ~540 MB | ~14 | 7,163 MB | 6.5 min, no failure, 2.3-2.6 fps |
+
+The room no longer loses textures; the yard still has dark patches (another cause). The hang
+stopped in an indirect mesh draw of the G-buffer (`3c067b199b10fea2`, `3ec62ecabb36f1d2`), not in
+the shadow programs, with card memory to spare; cause not known. If it comes back, try
+`VICTORY_WINDOW_SHARE=0` (shared windows may leave stale geometry, §5.24). Not measured: the need
+while moving.
