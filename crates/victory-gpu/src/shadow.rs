@@ -1793,19 +1793,21 @@ pub(crate) fn let_go_idle() {
             // asked for as the world streams in stood at 2.6-2.8 GB, and a
             // list failed to close for want of memory (run log 5.24).
             let pressed = crate::residency::vram_pressured() || crate::residency::vram_critical();
-            let (idle_ms, idle_frames) = if crate::residency::starved() {
-                (0, 1)
+            // (Never under IDLE_FRAMES frames: with windows let go after one,
+            // the card went 1 s after a sweep, run log 5.32.)
+            let idle_ms = if crate::residency::starved() {
+                0
             } else if pressed {
-                (crate::residency::ram_idle_ms().min(500), 1)
+                crate::residency::ram_idle_ms().min(500)
             } else {
-                (crate::residency::ram_idle_ms(), IDLE_FRAMES)
+                crate::residency::ram_idle_ms()
             };
             let idle: Vec<(u64, u64)> = map
                 .iter()
                 .filter(|(_, s)| {
                     Arc::strong_count(s) == 1
                         && !s.has_card_owned.load(Ordering::Acquire)
-                        && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, idle_frames)
+                        && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, IDLE_FRAMES)
                         && crate::host::references(&s.buffer) == 1
                 })
                 .map(|(key, _)| *key)
