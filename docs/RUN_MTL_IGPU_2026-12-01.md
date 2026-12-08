@@ -1785,3 +1785,15 @@ The card is always past this host's low ceiling, so the "critical" 16 MB of text
 always on, counted at their full size. On an iGPU it now comes on only near the real budget
 (`starved`). Same save: slots due after 60 s 34,036 -> 2,808, after 160 s 21,737 -> 5,285
 (`155635`, `212716`); the first two minutes have slower moments (1.3-2.1 fps).
+
+### 5.34 Water, distance settings, larp's texture walk
+
+- The black water in the open world is the menu's `refl` group: with it on the water is whole
+  (~20 ms a frame, nearly all `CS_Tiling_Generate_Opaque`). With 18 of its passes on and the rest
+  off the card hung after 3 min (`215313`) and the PC froze later: off. `fog` on costs 1-1.7 s a frame.
+- `-Detail medio|potato` (JustCity's values: `lod_scale`, `small_cull_threshold`,
+  `vehicle_lod_bias`). In the cutscene at the save they changed neither the draws nor, beyond the
+  spread, the fps (4.5; 5.0; 4.2; with 640x360 4.7). Not measured where draws are many (~4,500 at the
+  end of `221912`, 3.3-3.9 fps).
+- `victory-formats/src/texture.rs` is larp's (`371c2af`): tiled copies by macro tile and the
+  layout of thick 3D textures.

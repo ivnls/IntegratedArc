@@ -24,6 +24,8 @@ param(
     [string]$RenderScale = '',
     # The title's own graphics settings, key=value,... (hooks.rs FIELDS; 'none': the title's).
     [string]$GameSettings = 'igpu',
+    # How far and how small objects are still drawn: normal, medio or potato (JustCity's values).
+    [ValidateSet('normal', 'medio', 'potato')][string]$Detail = 'normal',
     # Scripted keys for unattended runs (VICTORY_KEYS: seconds:key,...).
     [string]$Keys = '',
     # Extra layer variables, NAME=value;NAME=value (without the VICTORY_ prefix).
@@ -58,6 +60,8 @@ if ($GameSettings -eq 'igpu') {
         'water_lighting_quality=0,water_reflection_ssr=off,water_simulation_quality=0,water_surface_wave_sim_quality=0,' +
         'ssro_sample_count=1,decal_quality=1,lens_flares_screen_res_div_exponent=3'
 } elseif ($GameSettings -eq 'none') { $GameSettings = '' }
+$far = @{ medio = 'lod_scale=0.5,small_cull_threshold=2,vehicle_lod_bias=0.5'; potato = 'lod_scale=0.2,small_cull_threshold=3.5,vehicle_lod_bias=1.5' }[$Detail]
+if ($far) { $GameSettings = (@($GameSettings, $far) | Where-Object { $_ }) -join ',' }
 "output $Output, render scale $RenderScale; game settings: $(if ($GameSettings) { $GameSettings } else { 'the title''s' })"
 
 if ($FreshSave) {
