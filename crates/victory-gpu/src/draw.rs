@@ -3050,10 +3050,22 @@ impl State {
         } else {
             per_frame
         };
+        // An iGPU is past its (low) ceiling all the time: what slows its
+        // textures is the real end of its memory. At the critical 16 MB a
+        // frame, counted at the textures' full size, 20-60 went up a frame
+        // and 30,000 waited for minutes (run log 5.33).
+        let (pressed, critical) = if crate::residency::is_integrated() {
+            (crate::residency::starved(), crate::residency::starved())
+        } else {
+            (
+                crate::residency::pressured() || crate::residency::vram_pressured(),
+                crate::residency::vram_critical(),
+            )
+        };
         let per_frame = crate::residency::prefetch_limit(
             base_cap,
-            crate::residency::pressured() || crate::residency::vram_pressured(),
-            crate::residency::critical_commit() || crate::residency::vram_critical(),
+            pressed,
+            crate::residency::critical_commit() || critical,
             crate::residency::limited_host_ram(),
             crate::texture::live_staging_bytes(),
         );

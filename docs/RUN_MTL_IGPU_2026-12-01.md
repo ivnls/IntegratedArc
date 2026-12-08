@@ -1778,3 +1778,10 @@ to be the cause. With DRED on the same scenes ran at ~3.8 fps instead of ~4.6: o
 the open world and played on: 3.3-6.5 fps by the minute. The card peaked at 7,366 of 7,798 MiB
 (windows and buffers 3,831 MiB), 10 times close to the budget, and fell to 5.6-5.9 GB for the
 last five minutes. The title saved at 15:37.
+
+### 5.33 The texture queue
+
+The card is always past this host's low ceiling, so the "critical" 16 MB of textures a frame was
+always on, counted at their full size. On an iGPU it now comes on only near the real budget
+(`starved`). Same save: slots due after 60 s 34,036 -> 2,808, after 160 s 21,737 -> 5,285
+(`155635`, `212716`); the first two minutes have slower moments (1.3-2.1 fps).
