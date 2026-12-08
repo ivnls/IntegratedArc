@@ -1950,3 +1950,65 @@ fn translate_and_validate_dxbc_fixtures() {
         eprintln!("{name}: OK (dxil {} bytes)", shader.dxil.len());
     }
 }
+
+/// 256 threads; those below s0 (a root constant) pass six barriers inside
+/// `if (t < s0) { ... }`, the others never come there. Needs `VICTORY_GROUP_SYNC=3`
+/// ([`super::meet`]): with `2` a GPU whose barrier waits for every thread hangs, so without
+/// it nothing is dispatched.
+#[test]
+fn barriers_not_every_thread_reaches_do_not_hang() {
+    let mut words = vec![
+        0x7D88_0000,      // v_cmp_gt_u32 vcc, s0, v0
+        0xBE8C_246A,      // s_and_saveexec_b64 s[12:13], vcc
+        0xBF88_0000 | 9, // s_cbranch_execz: past the body
+    ];
+    words.extend_from_slice(&[0xBF8A_0000; 6]); // s_barrier
+    words.extend_from_slice(&[
+        0x7E00_02FF,
+        0x0000_002A, // v_mov_b32 v0, 42
+        0xBF80_0000, // s_nop
+        0x38 << 26 | 0x1C << 18,
+        0x80 << 24 | 2 << 16, // buffer_store_dword v0, off, s[8:11], 0
+        0xBEFE_040C,          // s_mov_b64 exec, s[12:13]
+    ]);
+    words[2] = 0xBF88_0000 | (words.len() as u32 - 3 - 1);
+    let native = native_of(&words, true, 256);
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let shader = lowered(&native, &p, &HashSet::new()).expect("lower");
+    if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+        let mut copy = shader.dxil.clone();
+        v.validate(&mut copy).expect("DXIL validation failed");
+    }
+    if super::group_sync() != 3 {
+        return;
+    }
+    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(host) = Host::new(false) else {
+        eprintln!("no SM 6.6 hardware device; not run");
+        return;
+    };
+    let (root, pso) = host.compute_pipeline(&shader).expect("pipeline");
+    for below in [0u32, 256, 250, 200, 128, 40, 16, 1] {
+        let mut ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
+        for u in &shader.user_data {
+            if let (RootType::Constants, 0, 0) = (u.root, u.slot, u.dword) {
+                ud[u.index as usize] = below;
+            }
+        }
+        let start = std::time::Instant::now();
+        let out = host
+            .dispatch(
+                &root,
+                &pso,
+                &Dispatch {
+                    roots: vec![(0, Root::Constants(ud))],
+                    views: &[View::RawUav(1)],
+                    samplers: &[],
+                    groups: [64, 1, 1],
+                },
+            )
+            .unwrap_or_else(|e| panic!("dispatch failed: {e}"));
+        eprintln!("{below} of 256 threads: {:?}", start.elapsed());
+        assert_eq!(out[0][0], if below == 0 { 0 } else { 42 });
+    }
+}

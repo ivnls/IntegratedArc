@@ -51,12 +51,10 @@ def igpu_settings():
         "TEXTURE_CATCHUP": "1", "WINDOW_KB": "256", "WINDOW_TAILS": "1", "KEEP_FREED": "0", "KEEP_SNAPSHOTS_MB": "64",
         "AMBIENT": "1.5", # (6b82bc7d22016cb5: making it never ends on Mesa 26.3.1; IGC_LOCK was for the Windows driver)
         "IGC_LOCK": "0",
-        # Group barriers not every thread reaches stop the card (docs/RUN_MTL_IGPU_2026-12-01.md, 5.35). 1 takes their
-        # wait away, which spoils what some programs compute (the exposure among them).
-        "GROUP_SYNC": "1",
-        # After the first two: the water simulation (such a barrier), and alpha shadow cascades and light probes
-        # (1-2 GB and over 30 s each to make).
-        "SKIP_PIPELINES": "39f0e9aeb156a61c,6b82bc7d22016cb5,b0d5ffa0801b7450,f133e35efed2a48a,2fe078146e7045ff,b80cd30e37e3fa05",
+        # Group barriers not every thread reaches wait in shared memory; the host's would stop the card.
+        "GROUP_SYNC": "3",
+        # After the first two: alpha shadow cascades and light probes, 1-2 GB and over 30 s each to make.
+        "SKIP_PIPELINES": "39f0e9aeb156a61c,6b82bc7d22016cb5,f133e35efed2a48a,2fe078146e7045ff,b80cd30e37e3fa05",
         "SKIP_FILE": win(BASE / "skip.txt"),
         "PATCH": (ROOT / "scripts/igpu/patch_rx580.txt").read_text().strip(),
         "DXC_DIR": win(BASE / "win"), "XESS_DIR": win(BASE / "win"),

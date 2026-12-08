@@ -91,6 +91,7 @@ mod intersect_tests;
 pub mod host;
 mod lower;
 mod made;
+mod meet;
 mod own_bits;
 mod rect;
 mod sampler;
@@ -250,6 +251,8 @@ fn parse_helper_own(value: Option<&str>) -> bool {
 /// - unset or `2`: every barrier waits, as before.
 /// - `1`: the title's `s_barrier` waits only in a block every lane runs,
 ///   in a program no lane can be cut out of at the iteration limit.
+/// - `3`: as `2`, and compute shaders' barriers that not every thread is sure to reach
+///   wait in shared memory as the console does ([`meet`]).
 /// - `0`: no barrier waits, neither the title's nor the ones the
 ///   translation adds (wave64 programs in two host waves exchange through
 ///   them, so such programs compute wrong values). For one run that tells
@@ -262,6 +265,7 @@ pub fn group_sync() -> u8 {
     *MODE.get_or_init(|| match std::env::var("VICTORY_GROUP_SYNC").ok().as_deref().map(str::trim) {
         Some("0") => 0,
         Some("1") => 1,
+        Some("3") => 3,
         _ => 2,
     })
 }

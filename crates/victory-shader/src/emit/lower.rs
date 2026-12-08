@@ -293,6 +293,8 @@ struct Lower<'a> {
     /// loop a lane can be cut out of): the barrier there keeps its fences
     /// and does not wait for the group ([`super::group_sync`]).
     fence_only: HashSet<usize>,
+    /// The title's barriers that wait for the group.
+    title_waits: HashSet<u32>,
     /// Program-allocated LDS dwords before host-private `exchange`/`halves` slots are appended.
     program_lds_dwords: u32,
     /// Minimal CFG-placed group barriers for a console wave64 shader split across host waves
@@ -2868,6 +2870,7 @@ impl<'a> Lower<'a> {
             flat: None,
             no_barrier,
             fence_only,
+            title_waits: HashSet::new(),
             half_outputs: half_outputs(&x.native.io, &x.outputs),
             mask_data: match x.native.stage {
                 HwStage::Cs => MaskData::Console,
@@ -4309,6 +4312,12 @@ impl<'a> Lower<'a> {
                 self.program_lds_dwords,
                 &all_dxil,
             );
+        }
+        if super::group_sync() == 3 && self.x.native.stage == HwStage::Cs && !LANE_PAIRS.get() {
+            // (The number of this host wave, where they come in pairs of 32 lanes.)
+            let pairs = self.halves.is_some() && self.s.wave_size == Some(32);
+            let base = if pairs { self.wave_base() } else { None };
+            super::meet::lower(&mut self.s, &self.title_waits, base);
         }
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
@@ -10992,8 +11001,14 @@ impl<'a> Lower<'a> {
                 }
                 let mode = self.s.m.i32(mode);
                 let void = self.s.t.void;
-                self.s
+                let barrier = self
+                    .s
                     .op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+                if let V::Inst(id) = barrier
+                    && waits
+                {
+                    self.title_waits.insert(id);
+                }
                 self.lds_fence = LdsFenceState::Fenced;
                 Ok(())
             }

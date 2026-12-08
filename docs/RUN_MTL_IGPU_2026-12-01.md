@@ -1815,3 +1815,18 @@ CachyOS, kernel 7.3.8 (`i915`), Mesa 26.3.1, proton-cachyos 11.0-20261015, `scri
   `GROUP_SYNC=2` with the known programs skipped hangs in the world.
 - Hair strands draw as strands (`CS_VisHair` runs natively).
 - Next: halves that wait only for each other, and waits that leave out threads that never arrive.
+
+### 5.36 `VICTORY_GROUP_SYNC=3`: waits in shared memory (2026-12-07)
+
+- `emit/meet.rs`: barriers that not every thread of a group is sure to reach become counters in shared memory. The
+  halves of a console wave64 wait for each other only; the title's barriers leave out waves that have ended.
+- Meteor Lake runs two waves in step on a pair of EUs. A wave that branches past the code its neighbour runs cannot say
+  that it has ended until both are out, so it says so before the branch. `VecMatMul` (`7de0f9db96ddd295`): 19 ms a call
+  before that, 0.08 ms after.
+- On Linux: right picture (faces, hair strands, beards), 9 minutes to the boat and on without a hang, 1.8-3.3 fps after
+  loading. The water has black tiles. `BatchCullPreSkinnedMeshlets` still takes 5-26 ms a call in some frames (waits running out?).
+- `cargo test -p victory-shader` through Proton: 270 pass, 2 fail with modes 2 and 3 alike (`stub_pipeline_is_created`,
+  `a_lane_mask_joined_with_a_number_is_read_as_the_number_it_is`); not looked into.
+- The GPU runs at about 480 MHz of 2200: the package's power limit (28 W) is used up, by the CPU for the most part. With
+  the power-saver profile it runs at 1165 MHz, the CPU is slower and the fps about the same.
+- Not tried on Windows.
