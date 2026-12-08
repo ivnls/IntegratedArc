@@ -1797,3 +1797,21 @@ always on, counted at their full size. On an iGPU it now comes on only near the 
   end of `221912`, 3.3-3.9 fps).
 - `victory-formats/src/texture.rs` is larp's (`371c2af`): tiled copies by macro tile and the
   layout of thick 3D textures.
+
+### 5.35 Linux: the Windows executable under Proton on Mesa ANV (2026-12-07)
+
+CachyOS, kernel 7.3.8 (`i915`), Mesa 26.3.1, proton-cachyos 11.0-20261015, `scripts/linux/run.py`.
+
+- **Mesh shaders**: vkd3d-proton hides them on a GPU without barycentrics. `vkd3d-mesh-without-barycentrics.patch` (on `91320c71`) keeps them.
+- **wineserver**: it looked for each of the title's ~24,000 views in a list, so one mapping change took 30-40 ms and write
+  watch calls waited behind it (100-600 ms a frame). With `wineserver-view-tree.patch` (on `cd14106`): mostly 1-2 ms a
+  frame, and the world comes after 45 s, not 75.
+- **GPU hangs** (`ecode 12:1:85def5fb`): group barriers that not every thread reaches. Two kinds: the title's own
+  (`if (id < count) { ... barrier ... }`: `compute_graph_ops`, `ReconstructBlendshapeNormals`), and the translation's
+  exchange between the two halves of a console wave64, which waits for the whole group although each console wave
+  branches on its own (`ShallowWaterSim:CS_AssembleComputeList`, `b0d5ffa0801b7450`).
+- `GROUP_SYNC=1` and `b0d5ffa0801b7450` skipped: 8 minutes without a hang, 2.2-4.3 fps, the card about 60 % busy, but the
+  picture is white. Likely cause, not proven: the average luminance (`e622b718b6d9b057`) is one of the programs the switch changes.
+  `GROUP_SYNC=2` with the known programs skipped hangs in the world.
+- Hair strands draw as strands (`CS_VisHair` runs natively).
+- Next: halves that wait only for each other, and waits that leave out threads that never arrive.

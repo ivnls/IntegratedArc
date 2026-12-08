@@ -1,0 +1,13 @@
+diff --git a/libs/vkd3d/device_workarounds.c b/libs/vkd3d/device_workarounds.c
+index 8e574ac7..f10ce854 100644
+--- a/libs/vkd3d/device_workarounds.c
++++ b/libs/vkd3d/device_workarounds.c
+@@ -618,7 +618,7 @@ void vkd3d_physical_device_info_apply_workarounds(struct vkd3d_physical_device_i
+      * Unfortunately, we don't know of a robust way to detect UE5, so have to apply this globally.
+      * Similarly, Intel Arc does not expose barycentrics, but does expose mesh shaders ...
+      * Unclear if that will ever be resolved. */
+-    if (!(vkd3d_application_feature_override & VKD3D_APPLICATION_FEATURE_MESH_SHADER_WITHOUT_BARYCENTRICS) &&
++    if (false && !(vkd3d_application_feature_override & VKD3D_APPLICATION_FEATURE_MESH_SHADER_WITHOUT_BARYCENTRICS) &&
+             !device->vk_info.KHR_fragment_shader_barycentric && device->vk_info.EXT_mesh_shader)
+     {
+         WARN("Mesh shaders are supported, but not barycentrics. Disabling mesh shaders as a global UE5 workaround.\n");
