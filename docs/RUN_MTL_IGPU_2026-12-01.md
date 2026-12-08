@@ -1850,3 +1850,13 @@ CPU and GPU share 28 W. Means over seconds 60-160 of one start (the cutscene), o
   shared memory, buffers, textures), and they keep the GPU's barriers.
 - Open: two of the last five starts on E-cores lost the GPU as the world came in (one before and one after the `BatchCull`
   change). The GPU is only about 30 % busy now: the CPU side is the limit.
+
+### 5.38 Linux: power limits, the relay, the hang at world entry (2026-12-08)
+
+- No thread is busy: the title's main thread stands waiting for half of the time, `victory-submit` has no work for half
+  of it. `victory-submit` on a P-core: 64 ms of preparing, not 84; the fps is the same.
+- `VICTORY_RELAY=1` or `2`: the card 55 % busy, not 45; 4.5 fps, not 4.3 (one run each). More hangs at world entry: off.
+- Package limit (PL1, `intel-rapl-mmio`) at 40 W, not 28: 4.3 fps; with the relay 4.6. Peaks of 91 and 97 C. The driver asks
+  for 2129 MHz and gets 1167; the limit is then PL4 (peak power) in 76 % of the samples. Not worth the heat.
+- The hang at world entry: 0 of 8 starts in a row at 28 W, then 4 in about 12 starts of mixed settings (relay, 40 W, all
+  cores). Never in 15 starts with vkd3d's breadcrumbs, which put the card's work in order.
