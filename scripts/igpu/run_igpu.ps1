@@ -5,6 +5,10 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\igpu\run_igpu.ps1
 #   ... -TextureMax 512 -CeilingMB 4096      (the previous, less tight setting)
 #   ... -Ambient 1.0                         (the indirect-light stand-in's level)
+#   ... -ECores                              (the title on the E-cores; the Windows test)
+#   ... -RestSpins 0                         (the title's Sleep(0) polls spin, as before)
+#   ... -GroupSync3                          (risky: group barriers in shared memory)
+#   ... -Exe D:\IntegratedArc-linux\win\integratedarc.exe  (a build outside the repo)
 #   ... -FreshSave                           (move the progress saves aside first)
 #   ... -NoMenu                              (do not open the console menu, menu.ps1)
 #
@@ -31,6 +35,19 @@ param(
     # Extra layer variables, NAME=value;NAME=value (without the VICTORY_ prefix).
     [string]$Env = '',
     [string]$Ambient = '1.5',
+    # The title on the E-cores (VICTORY_CORES=slow): on this package the P-cores' work is
+    # power the card does not get. The layer's own threads follow (VICTORY_FAST_CORES=0)
+    # unless -FastCores says otherwise.
+    [switch]$ECores,
+    # VICTORY_FAST_CORES for the layer's own threads (2: the fast cores; 0: wherever).
+    [string]$FastCores = '',
+    # VICTORY_REST_SPINS=1: the title's Sleep(0) polls rest instead of spinning (CPU only).
+    [int]$RestSpins = 1,
+    # VICTORY_GROUP_SYNC=3: group barriers as shared-memory counters. Can hang the PC;
+    # save the progress first.
+    [switch]$GroupSync3,
+    # The executable to run (default: target\release\integratedarc.exe in the repo).
+    [string]$Exe = '',
     [switch]$FreshSave,
     [switch]$NoMenu,
     # The diagnostics build (target\diagbuild): slower, logs memory and the texture queue.
@@ -75,9 +92,17 @@ if ($FreshSave) {
 Get-ChildItem Env:VICTORY_* | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 $settings = [ordered]@{
     # release build; pipelines made fresh (the library hangs on this driver, 5.20)
-    EXE = Join-Path $root $(if ($Diag) { 'target\diagbuild\release\integratedarc.exe' } else { 'target\release\integratedarc.exe' })
+    EXE = $(if ($Exe) { $Exe } elseif ($Diag) { Join-Path $root 'target\diagbuild\release\integratedarc.exe' } else { Join-Path $root 'target\release\integratedarc.exe' })
     PIPELINE_LIBRARY = '0'
     NO_PAUSE = '1'
+    # Where the title's own threads run (placement.rs): fast (the P-cores) or slow (the E-cores).
+    CORES = $(if ($ECores) { 'slow' } else { 'fast' })
+    # The layer's own frame-critical threads: 2 the fast cores, 0 wherever the title is.
+    FAST_CORES = $(if ($FastCores) { $FastCores } elseif ($ECores) { '0' } else { '' })
+    # The title polls with Sleep(0); resting costs it nothing measurable and frees a core.
+    REST_SPINS = "$RestSpins"
+    # Group barriers not every thread reaches as shared-memory counters (empty: the host's).
+    GROUP_SYNC = $(if ($GroupSync3) { '3' } else { '' })
     # 720p, one list per submission, XeSS on (without it the console FSR4 output is black, 5.16)
     DISPLAY_MODE = '1280x720'
     # (auto: several lists at once but in shader bursts, so the card is fed ahead, 5.31)
@@ -132,6 +157,7 @@ if (-not $NoMenu) {
 if (-not (Test-Path $env:VICTORY_EXE)) { throw "build first: cargo build --release -p victory --features xess" }
 
 "textures <= $TextureMax px, card ceiling $CeilingMB MiB, ambient $Ambient"
+"placement: VICTORY_CORES=$($settings.CORES)$(if ($settings.FAST_CORES) { ", VICTORY_FAST_CORES=$($settings.FAST_CORES)" }); REST_SPINS=$($settings.REST_SPINS); GROUP_SYNC=$(if ($GroupSync3) { 3 } else { '2 (default)' })"
 $logs = Join-Path $env:LOCALAPPDATA 'victory\logs'
 $before = @(Get-ChildItem $logs -Filter 'arc_a580_*.log' -ErrorAction SilentlyContinue | ForEach-Object FullName)
 $started = Get-Date

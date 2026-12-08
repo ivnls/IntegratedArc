@@ -1860,3 +1860,14 @@ CPU and GPU share 28 W. Means over seconds 60-160 of one start (the cutscene), o
   for 2129 MHz and gets 1167; the limit is then PL4 (peak power) in 76 % of the samples. Not worth the heat.
 - The hang at world entry: 0 of 8 starts in a row at 28 W, then 4 in about 12 starts of mixed settings (relay, 40 W, all
   cores). Never in 15 starts with vkd3d's breadcrumbs, which put the card's work in order.
+
+### 5.39 Windows test package: the title on the E-cores (2026-12-08)
+
+- `VICTORY_CORES=slow` (`placement.rs`): the title's threads bound to every class of core but the fastest (E and LP-E
+  here), the complement of `fast`. `run_igpu.ps1 -ECores` sets it and `VICTORY_FAST_CORES=0`, so the layer's own threads
+  stay there too; `-FastCores 2` keeps them on the P-cores instead.
+- `run_igpu.ps1`: `-ECores`, `-FastCores`, `-RestSpins` (default 1), `-GroupSync3` and `-Exe` (a build outside the repo).
+- Behind it (5.37, Linux): all cores 3.27 fps at 515 MHz; the E-cores 4.30 at 1132 MHz; `REST_SPINS=1` took a polling
+  thread from 236 % to 153 % of a core with the fps unchanged.
+- Handed to the Windows host as `IntegratedArc-linux/win/integratedarc.exe` (sha256 c3e46b17…), the bundle on
+  `upstream-merge` refreshed to this commit.

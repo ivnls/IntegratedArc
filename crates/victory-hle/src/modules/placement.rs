@@ -26,6 +26,7 @@ const CREATE_SUSPENDED: u32 = 4;
 enum Mode {
     Off,
     Fast,
+    Slow,
     Title,
     Free,
 }
@@ -35,6 +36,7 @@ fn mode() -> Mode {
     *MODE.get_or_init(|| {
         let mode = match std::env::var("VICTORY_CORES").as_deref().map(str::trim) {
             Ok("fast") => Mode::Fast,
+            Ok("slow") => Mode::Slow,
             Ok("free") => Mode::Free,
             Ok("title") => Mode::Title,
             Ok("off") | Ok("") | Err(_) => Mode::Off,
@@ -127,7 +129,8 @@ fn listed(mask: u64) -> String {
 fn bound_to() -> Option<usize> {
     static BOUND: OnceLock<Option<usize>> = OnceLock::new();
     *BOUND.get_or_init(|| {
-        if mode() != Mode::Fast {
+        let slow = mode() == Mode::Slow;
+        if mode() != Mode::Fast && !slow {
             return None;
         }
         let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
@@ -137,18 +140,21 @@ fn bound_to() -> Option<usize> {
             return None;
         }
         let better = better()?;
-        let wanted = better & allowed as u64;
+        let better = better & allowed as u64;
+        let wanted = if slow { allowed as u64 & !better } else { better };
         if wanted == 0 || wanted == allowed as u64 {
             tracing::info!(
                 processors = listed(allowed as u64),
-                "thread placement: VICTORY_CORES=fast; uniform host cores, dropping console affinity masks"
+                mode = if slow { "slow" } else { "fast" },
+                "thread placement: uniform host cores, dropping console affinity masks"
             );
             return None;
         }
         tracing::info!(
             bound = listed(wanted),
-            free = listed(allowed as u64),
-            "thread placement: VICTORY_CORES=fast; binding title threads to faster cores"
+            free = listed(allowed as u64 & !wanted),
+            mode = if slow { "slow" } else { "fast" },
+            "thread placement: binding title threads to one kind of core"
         );
         Some(wanted as usize)
     })
