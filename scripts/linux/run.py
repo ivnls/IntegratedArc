@@ -53,6 +53,8 @@ def igpu_settings():
         "IGC_LOCK": "0",
         # Group barriers not every thread reaches wait in shared memory; the host's would stop the card.
         "GROUP_SYNC": "3",
+        # The title polls with Sleep(0): a whole core of the power the GPU needs.
+        "REST_SPINS": "1",
         # After the first two: alpha shadow cascades and light probes, 1-2 GB and over 30 s each to make.
         "SKIP_PIPELINES": "39f0e9aeb156a61c,6b82bc7d22016cb5,f133e35efed2a48a,2fe078146e7045ff,b80cd30e37e3fa05",
         "SKIP_FILE": win(BASE / "skip.txt"),
@@ -61,12 +63,19 @@ def igpu_settings():
     }
 
 
+def slow_cpus():
+    """The CPUs below the highest clock (E-cores), or none if all are alike."""
+    top = {int(f.parts[5][3:]): int(f.read_text()) for f in Path("/sys/devices/system/cpu").glob("cpu[0-9]*/cpufreq/cpuinfo_max_freq")}
+    return {c for c, mhz in top.items() if mhz < max(top.values())}
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--game", default="/mnt/Compartilhado/x/game_scarlett_master.exe")
     p.add_argument("--keys", default="")
     p.add_argument("--memory", default="13G", help="the most RAM the run may hold, so that it ends and not the PC")
     p.add_argument("--command", default="", help="another command of the executable instead of run")
+    p.add_argument("--all-cpus", action="store_true", help="not only the E-cores (the P-cores take the GPU's power)")
     p.add_argument("set", nargs="*")
     a = p.parse_args()
     if not Path(a.game).exists():
@@ -101,6 +110,8 @@ def main():
     args = a.command.split() or ["run", "--console", "series-s", win(a.game), "--execute"]
     command = ["systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", f"MemoryMax={a.memory}",
                str(BASE / "dl/umu/umu/umu-run"), win(BASE / "win/integratedarc.exe"), *args]
+    if not a.all_cpus and len(slow_cpus()) >= 8:
+        os.sched_setaffinity(0, slow_cpus())
     print(f"log: {log}", flush=True)
     with open(log, "wb") as out:
         code = subprocess.run(command, env=env, cwd=BASE / "win", stdout=out, stderr=subprocess.STDOUT).returncode

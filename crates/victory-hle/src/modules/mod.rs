@@ -29,6 +29,7 @@ pub mod media;
 #[cfg(windows)]
 pub mod net;
 #[cfg(windows)]
+mod pause;
 pub mod placement;
 pub mod rpcrt4;
 pub mod speech;
@@ -74,6 +75,7 @@ pub(crate) fn all() -> Vec<HleModule> {
     all.push(net::module());
     #[cfg(windows)]
     all.push(placement::module());
+    all.push(pause::module());
     #[cfg(windows)]
     all.push(xmem::module());
     #[cfg(windows)]

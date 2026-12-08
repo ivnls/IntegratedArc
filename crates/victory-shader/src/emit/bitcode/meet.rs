@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use super::{Module, Op, Term, V, successors};
 
 /// Calls that give every thread of a group the same result for the same operands.
-const SAME: [&str; 13] = [
+/// shortcut: a buffer or texture is taken not to change under the group that reads it.
+const SAME: [&str; 17] = [
     "dx.op.cbufferLoad",
     "dx.op.createHandle",
     "dx.op.annotateHandle",
@@ -20,6 +21,10 @@ const SAME: [&str; 13] = [
     "dx.op.dot",
     "dx.op.groupId",
     "dx.op.getDimensions",
+    "dx.op.rawBufferLoad",
+    "dx.op.bufferLoad",
+    "dx.op.textureLoad",
+    "dx.op.waveReadLaneFirst",
 ];
 
 impl Module {
@@ -55,6 +60,7 @@ impl Module {
         }
         let strictly_after = |a: usize, b: usize| a != b && pdom[b][a / 64] >> (a % 64) & 1 != 0;
 
+        let settled = self.settled_loads();
         let mut uneven = vec![false; n];
         let mut differs = vec![false; self.insts.len()];
         let mut done: HashSet<usize> = HashSet::new();
@@ -77,6 +83,8 @@ impl Module {
                                 let name = &self.funcs[*f as usize].name;
                                 !SAME.iter().any(|s| name.starts_with(s)) || args.iter().any(d)
                             }
+                            Op::Gep(_, p, at) => d(p) || at.iter().any(d),
+                            Op::Load(p) => d(p) || !settled.contains(&id),
                             _ => true,
                         };
                     again |= differs[id as usize];
@@ -110,6 +118,24 @@ impl Module {
                 return uneven;
             }
         }
+    }
+
+    /// The loads that follow a waiting group barrier in their block with no write to memory of
+    /// the shader's own in between: threads that load one address there get one value.
+    fn settled_loads(&self) -> HashSet<u32> {
+        let waits: HashSet<u32> = self.waits().into_iter().map(|(_, id, _)| id).collect();
+        let mut out = HashSet::new();
+        for block in &self.blocks {
+            let mut settled = false;
+            for &id in &block.body {
+                match self.insts[id as usize].op {
+                    Op::Load(_) if settled => drop(out.insert(id)),
+                    Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) => settled = false,
+                    _ => settled |= waits.contains(&id),
+                }
+            }
+        }
+        out
     }
 
     /// The waiting group barriers (`dx.op.barrier` with bit 0), with their block and mode.

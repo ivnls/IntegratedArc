@@ -1830,3 +1830,23 @@ CachyOS, kernel 7.3.8 (`i915`), Mesa 26.3.1, proton-cachyos 11.0-20261015, `scri
 - The GPU runs at about 480 MHz of 2200: the package's power limit (28 W) is used up, by the CPU for the most part. With
   the power-saver profile it runs at 1165 MHz, the CPU is slower and the fps about the same.
 - Not tried on Windows.
+
+### 5.37 Linux: the CPU takes the GPU's power (2026-12-08)
+
+CPU and GPU share 28 W. Means over seconds 60-160 of one start (the cutscene), one run each:
+
+| | GPU clock | fps |
+|---|---|---|
+| performance profile, all cores | 515 MHz | 3.27 |
+| power-saver, all cores | 1312 MHz | 3.07 |
+| performance, 8 E-cores | 1132 MHz | 4.30 |
+| performance, 8 E-cores and the 2 low-power ones | 1018 MHz | 4.40 |
+| performance, 1 P-core and 8 E-cores | 965 MHz | 4.01 |
+| as the fourth, `BatchCull` with the GPU's own barriers | 1150 MHz | 4.59 |
+
+- `run.py` keeps the title on the E-cores (`--all-cpus`: not). To try on Windows.
+- A title thread polls with `Sleep(0)`; `VICTORY_REST_SPINS=1` lets it rest: 236 % of a core in use became 153 %, the fps alone did not change.
+- `BatchCullPreSkinnedMeshlets` branches on values that are one for the group; `uneven_blocks` now sees that (settled
+  shared memory, buffers, textures), and they keep the GPU's barriers.
+- Open: two of the last five starts on E-cores lost the GPU as the world came in (one before and one after the `BatchCull`
+  change). The GPU is only about 30 % busy now: the CPU side is the limit.
