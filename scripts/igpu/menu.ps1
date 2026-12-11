@@ -30,6 +30,8 @@ $groups = @(
     @('farshadow',  'Sombras distantes',                 0),
     @('refl',       'Reflexos nos objetos (~20 ms)',     0),
     @('waterrefl',  'Reflexos da agua (EXPERIMENTAL)',   0),
+    @('waterlight', 'Luz atraves da agua (~20-60 ms)',    1),
+    @('watertiles', 'Mapa da agua (sem: blocos pretos)',  1),
     @('cloudbake',  'Preparo das nuvens',                0),
     @('ao',         'Oclusao ambiente (AO)',             0),
     @('bvhskin',    'Skinning para o BVH (RT)',          0),

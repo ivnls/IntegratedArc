@@ -1888,3 +1888,20 @@ Lenovo's performance mode (Fn+Q) raised the card's clock about threefold: XeSS's
 | title on the P-cores (`-PCores`) | 3.06 ms | 5.96 |
 
 The low-power cores are now left out (`VICTORY_LP_CORES=1` puts them back).
+
+### 5.41 The water: its own tile map, not the reflections (2026-12-11)
+
+The black blocks on the water are tiles the water's light (`CS_TransmissionVolumetrics_Tiled`,
+`5dc3b259`) is not drawn on: the list of the screen's water tiles is made by two passes of the
+reflections' package (`sr_tracing` `CS_Tiling_Clear`, `CS_Tiling_Generate_Water`), which the `refl`
+cut left out; the water showed only where a list of an earlier frame still held. Menu group
+`watertiles` with those two alone, on by default: the water whole, fps unchanged (6.5-7.0 against
+6.3-7.0 in the same scene, `013746`), no hang. Without the water's light the water is black whatever
+else runs. Also measured: all reflections cost ~30 % (the dear pass is `CS_Tiling_Generate_Opaque`);
+reflections every 2nd or 4th frame flicker; `water_reflection_ssr=off` and `water_lighting_quality=0`
+change nothing that matters. `max_tex_upgrades_per_frame` (5, 20, 60) and the DirectStorage staging
+size and priority did not change how fast a cutscene's textures arrive.
+
+Hangs at world entry (2 s after the world shows: `002443`, `013251`) began with Lenovo's performance
+mode, as Linux saw with a higher power limit (5.38). Untested way around: enter the world in the
+balanced mode, then Fn+Q.
