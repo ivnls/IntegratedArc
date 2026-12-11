@@ -92,6 +92,27 @@ fn classed_cores() -> Option<Vec<(u8, u64)>> {
     Some(found)
 }
 
+/// The processors under the largest last-level cache. On Meteor Lake the
+/// two low-power E-cores of the SoC tile (16-17 on a Core Ultra 5 125H) lie
+/// outside it: slower, and away from the other cores' cache.
+fn main_cache() -> u64 {
+    const ENTRY: usize = 56;
+    let caches: Vec<(u64, u64)> = described(CACHE)
+        .unwrap_or_default()
+        .iter()
+        .filter(|e| e.len() >= ENTRY && e[8] == 3 && word(e, 48, 2) == 0)
+        .map(|e| (word(e, 12, 4), word(e, 40, 8)))
+        .collect();
+    let largest = caches.iter().map(|c| c.0).max();
+    caches.iter().filter(|c| Some(c.0) == largest).fold(0, |a, c| a | c.1)
+}
+
+/// `VICTORY_LP_CORES=1`: in `slow` mode the title may run on the low-power
+/// cores too (as before); otherwise only on the E-cores under the main cache.
+fn low_power_too() -> bool {
+    std::env::var_os("VICTORY_LP_CORES").is_some_and(|v| v == "1")
+}
+
 fn better() -> Option<u64> {
     const ENTRY: usize = 56;
     let cores = classed_cores()?;
@@ -141,7 +162,13 @@ fn bound_to() -> Option<usize> {
         }
         let better = better()?;
         let better = better & allowed as u64;
-        let wanted = if slow { allowed as u64 & !better } else { better };
+        let mut wanted = if slow { allowed as u64 & !better } else { better };
+        if slow && !low_power_too() {
+            let main = main_cache() & wanted;
+            if main != 0 {
+                wanted = main;
+            }
+        }
         if wanted == 0 || wanted == allowed as u64 {
             tracing::info!(
                 processors = listed(allowed as u64),

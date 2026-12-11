@@ -1871,3 +1871,20 @@ CPU and GPU share 28 W. Means over seconds 60-160 of one start (the cutscene), o
   thread from 236 % to 153 % of a core with the fps unchanged.
 - Handed to the Windows host as `IntegratedArc-linux/win/integratedarc.exe` (sha256 c3e46b17…), the bundle on
   `upstream-merge` refreshed to this commit.
+
+### 5.40 Windows: E-cores, the submitting thread, Lenovo's performance mode (2026-12-10)
+
+The executable built on Linux had no XeSS: the title's FidelityFX scale was left as it was and it
+divided by zero at world entry (`0xc0000094` at `+0x28f03e8`, five starts of 09/12). Rebuilt here.
+
+Lenovo's performance mode (Fn+Q) raised the card's clock about threefold: XeSS's fixed work went from
+5.2 to 1.7 ms. Same save, the cutscene, performance mode, one start each (`231308`-`232951`):
+
+| Placement | XeSS | fps |
+| :--- | ---: | ---: |
+| title on the 8 E-cores | 1.73 ms | 7.64 |
+| the same and the 2 low-power cores | 2.26 ms | 7.25 |
+| **E-cores, the submitting thread on a P-core** (`FAST_CORES=1`, now the default) | 1.65 ms | **7.94** |
+| title on the P-cores (`-PCores`) | 3.06 ms | 5.96 |
+
+The low-power cores are now left out (`VICTORY_LP_CORES=1` puts them back).

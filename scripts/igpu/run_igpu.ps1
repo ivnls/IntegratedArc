@@ -39,6 +39,10 @@ param(
     # power the card does not get. The layer's own threads follow (VICTORY_FAST_CORES=0)
     # unless -FastCores says otherwise.
     [switch]$ECores,
+    # The title on the P-cores, as before 5.40 (-ECores is now the default and kept for old commands).
+    [switch]$PCores,
+    # With -ECores: 1 the low-power cores too (16-17 here), 0 only the E-cores under the main cache.
+    [int]$LpCores = 0,
     # VICTORY_FAST_CORES for the layer's own threads (2: the fast cores; 0: wherever).
     [string]$FastCores = '',
     # VICTORY_REST_SPINS=1: the title's Sleep(0) polls rest instead of spinning (CPU only).
@@ -96,11 +100,13 @@ $settings = [ordered]@{
     PIPELINE_LIBRARY = '0'
     NO_PAUSE = '1'
     # Where the title's own threads run (placement.rs): fast (the P-cores) or slow (the E-cores).
-    CORES = $(if ($ECores) { 'slow' } else { 'fast' })
+    CORES = $(if ($PCores) { 'fast' } else { 'slow' })
     # The layer's own frame-critical threads: 2 the fast cores, 0 wherever the title is.
-    FAST_CORES = $(if ($FastCores) { $FastCores } elseif ($ECores) { '0' } else { '' })
+    # (1: the submitting thread on a P-core, the rest with the title: 7.9 against 7.6 fps, 5.40)
+    FAST_CORES = $(if ($FastCores) { $FastCores } elseif ($PCores) { '' } else { '1' })
     # The title polls with Sleep(0); resting costs it nothing measurable and frees a core.
     REST_SPINS = "$RestSpins"
+    LP_CORES = "$LpCores"
     # Group barriers not every thread reaches as shared-memory counters (empty: the host's).
     GROUP_SYNC = $(if ($GroupSync3) { '3' } else { '' })
     # 720p, one list per submission, XeSS on (without it the console FSR4 output is black, 5.16)
