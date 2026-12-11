@@ -2048,3 +2048,11 @@ crowd and traffic left at 1. But from 22:32:47 to the end the iGPU stayed starve
 900 on / 1,200 off): no texture admitted for ~18 minutes (`uploaded=0`, 65 refused a pass), ~24-32k textures due (the
 oldest written 8,100 frames before), textures down to 317 MB of their 640. `VICTORY_STARVE_MB=<on>,<off>` now sets the
 margin; `run_igpu.ps1` asks 600,850. The risk is the old one: a sudden growth past the budget at a scene change.
+
+### 5.55 The olive blobs on trees are the octahedral stand-ins (2026-12-11)
+
+The player's pictures in the city: smooth olive blobs with a halftone dot pattern beside and over the real foliage,
+which shows up close. Menu group `octaslod` (`MS_VS_OctaSLOD*`, `PS_OctaSLOD*`, 8 programs) off (`201922`): the blobs go,
+and nothing stands in their place at that distance. An octahedral stand-in is one texture holding a grid of views of
+the tree; at 128 px each view keeps a few texels, hence the blob; the dots are the title's dithered crossfade to the
+real tree.

@@ -48,6 +48,7 @@ $groups = @(
     @('probes',     'Sondas de luz (escurece!)',         1),
     @('probegather','Coleta das sondas (escurece!)',     1),
     @('hzb',        'Oclusao por HZB (culling)',         1),
+    @('octaslod',   'Arvores de longe (impostores octa)', 1),
     @('hzbcpu',     'HZB na CPU',                        1),
     @('cullprev',   'Culling do frame anterior',         1),
     @('ptfxhit',    'Particulas de impacto',             1),

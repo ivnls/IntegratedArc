@@ -1,0 +1,9 @@
+# octaslod: the far trees' octahedral stand-ins (MS_VS_OctaSLOD*, PS_OctaSLOD*)
+0bd4d80ad23b106b
+45f081396c2c59ba
+59b1ba494f18c894
+63083c777948927a
+b8ca32a6899b87fb
+c89489afd89ee7f0
+e2e647a589af221e
+ea98bc1ec4cdf863
