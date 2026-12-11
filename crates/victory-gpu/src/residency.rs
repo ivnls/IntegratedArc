@@ -383,9 +383,27 @@ pub(crate) fn admit_texture_pass(bake: bool) -> bool {
 /// An iGPU near the end of what Windows gives it: [`starved`].
 static STARVED: AtomicBool = AtomicBool::new(false);
 
-/// The next state of [`starved`]: from 900 MiB left until 1,200 MiB are.
+/// The next state of [`starved`]: from 900 MiB left until 1,200 MiB are
+/// (`VICTORY_STARVE_MB=<on>,<off>` sets both). Starved, no texture is
+/// admitted: in a 26-minute play standing in the city it held from 886 MiB
+/// left to the end, ~18 minutes with no upload and ~30,000 textures waiting
+/// (run log 5.54), once the stream budget had stopped the copies' growth.
 fn next_starved(was: bool, budget: u64, used: u64) -> bool {
-    budget > 0 && budget.saturating_sub(used) < if was { 1200 * MIB } else { 900 * MIB }
+    let (on, off) = starve_margins();
+    budget > 0 && budget.saturating_sub(used) < if was { off } else { on }
+}
+
+fn starve_margins() -> (u64, u64) {
+    static MARGINS: OnceLock<(u64, u64)> = OnceLock::new();
+    *MARGINS.get_or_init(|| {
+        let parsed = std::env::var("VICTORY_STARVE_MB").ok().and_then(|v| {
+            let mut it = v.split(',').map(|p| p.trim().parse::<u64>().ok());
+            let on = it.next()??;
+            let off = it.next().flatten().unwrap_or(on + 300);
+            Some((on * MIB, off.max(on) * MIB))
+        });
+        parsed.unwrap_or((900 * MIB, 1200 * MIB))
+    })
 }
 
 /// Whether an iGPU is close to its DXGI budget, past which a command list

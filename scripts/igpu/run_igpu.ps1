@@ -122,6 +122,9 @@ $settings = [ordered]@{
     # the title's streaming pool held to 3000 MB, not its console's 3977: the layer keeps a copy
     # of it, and its growth ran the card's memory out in long runs (5.47, 5.51; LARP's figure)
     STREAM_BUDGET_MB = '3000'
+    # textures stop below 600 MiB left of the card's budget, again from 850 (not 900/1200): with the
+    # stream budget the card stays at ~7.1-7.3 GB, and the old margin held textures off for 18 min (5.54)
+    STARVE_MB = '600,850'
     # copies of title memory on several threads, fewer hash passes (5.30)
     WIDE_REFRESH = '1'
     WIDE_MERGE = '1'

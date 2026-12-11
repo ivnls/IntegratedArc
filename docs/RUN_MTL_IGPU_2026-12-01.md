@@ -2039,3 +2039,12 @@ The diagnostics build compiles again (`shadow.rs`'s diagnostics `windows` / `win
 no debug layer loads: the Agility SDK's `CreateDeviceFactory` still fails (`0x887E0003`, 4.2) and the system runtime has
 no layer (`0x887A002D`, Graphics Tools not installed); Developer Mode is off. So the 15 refused mesh pipelines' reason is
 still unknown: Developer Mode (a preview runtime's condition) or the Graphics Tools feature would show it.
+
+### 5.54 26 minutes in the city; the starved margin (2026-12-11)
+
+Driven to a city centre and left standing (`191638`): 26 minutes, no failure; fps 7.6-8.7 standing; the stream pool at 2.4 GB
+(peak 2.7 of 3.0), card memory steady at 7.0-7.3 GB per minute; the audio decodes 0.8-3.7 ms a second on the title's threads;
+crowd and traffic left at 1. But from 22:32:47 to the end the iGPU stayed starved (886 MiB left of 7,648, the margin
+900 on / 1,200 off): no texture admitted for ~18 minutes (`uploaded=0`, 65 refused a pass), ~24-32k textures due (the
+oldest written 8,100 frames before), textures down to 317 MB of their 640. `VICTORY_STARVE_MB=<on>,<off>` now sets the
+margin; `run_igpu.ps1` asks 600,850. The risk is the old one: a sudden growth past the budget at a scene change.
