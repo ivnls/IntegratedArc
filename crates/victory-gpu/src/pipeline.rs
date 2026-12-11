@@ -580,6 +580,8 @@ fn live_read() -> u32 {
             let all = parse_live_skips(text);
             crate::ambient::read_live(text);
             crate::resource::read_live_max(text);
+            #[cfg(feature = "xess")]
+            crate::xess::sr::read_live(text);
             tracing::info!(shaders = all.len(), "draws and dispatches left out by the live skip file (VICTORY_SKIP_FILE)");
             *LIVE_SKIPS.write().unwrap_or_else(|e| e.into_inner()) = Some(all);
             // Kept below 2^28: the reading shares a word with `every`.

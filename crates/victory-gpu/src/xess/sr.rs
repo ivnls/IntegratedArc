@@ -258,6 +258,85 @@ pub(crate) fn halton_jitter(index: i32, phase_count: i32) -> (f32, f32) {
     (radical(i, 2), radical(i, 3))
 }
 
+/// Signs given while the title runs by the line `@xess=<jx>,<jy>,<mx>,<my>`
+/// of the file `VICTORY_SKIP_FILE` names (each `1` or `-1`): the jitter's x
+/// and y and the motion vectors' scale x and y as handed to XeSS. Without the
+/// line all are `1` (the motion vectors' still times `VICTORY_XESS_MV_SCALE_SIGN`).
+/// A way to try the conventions the console's FidelityFX and XeSS might not
+/// share without a restart.
+static LIVE_SIGNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Reads the `@xess=` line of the live skip file's `text`.
+pub(crate) fn read_live(text: &str) {
+    let mut bits = 0u32;
+    if let Some(rest) = text.lines().find_map(|l| l.trim().strip_prefix("@xess=")) {
+        for (k, v) in rest.split(',').take(4).enumerate() {
+            if v.trim().parse::<f32>().is_ok_and(|s| s < 0.0) {
+                bits |= 1 << k;
+            }
+        }
+    }
+    let was = LIVE_SIGNS.swap(bits, Ordering::Relaxed);
+    if was != bits {
+        tracing::info!(
+            jitter_x = sign_of(bits, 0), jitter_y = sign_of(bits, 1),
+            mv_x = sign_of(bits, 2), mv_y = sign_of(bits, 3),
+            "xess-sr: signs from the live skip file (@xess=)"
+        );
+    }
+}
+
+fn sign_of(bits: u32, k: u32) -> f32 {
+    if bits & (1 << k) != 0 { -1.0 } else { 1.0 }
+}
+
+/// What XeSS was handed over a stretch of frames, for the log.
+#[derive(Default)]
+struct Seen {
+    frames: u32,
+    resets: u32,
+    jitter_min: [f32; 2],
+    jitter_max: [f32; 2],
+    jitter_zero: u32,
+}
+
+static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+
+fn note_dispatch(d: &DispatchUpscale, ffx_flags: u32, init_flags: u32, mv_scale: [f32; 2], jitter: [f32; 2]) {
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let s = g.get_or_insert_with(|| Seen {
+        jitter_min: [f32::MAX; 2],
+        jitter_max: [f32::MIN; 2],
+        ..Seen::default()
+    });
+    s.frames += 1;
+    s.resets += u32::from(d.reset);
+    if jitter == [0.0, 0.0] {
+        s.jitter_zero += 1;
+    }
+    for k in 0..2 {
+        s.jitter_min[k] = s.jitter_min[k].min(jitter[k]);
+        s.jitter_max[k] = s.jitter_max[k].max(jitter[k]);
+    }
+    if s.frames >= 120 {
+        tracing::info!(
+            frames = s.frames,
+            resets = s.resets,
+            jitter_x = format!("{:.3}..{:.3}", s.jitter_min[0], s.jitter_max[0]),
+            jitter_y = format!("{:.3}..{:.3}", s.jitter_min[1], s.jitter_max[1]),
+            jitter_zero = s.jitter_zero,
+            mv_scale = ?mv_scale,
+            ffx_flags = format!("{ffx_flags:#x}"),
+            init_flags = format!("{init_flags:#x}"),
+            render = ?d.render_size,
+            upscale = ?d.upscale_size,
+            pre_exposure = d.pre_exposure,
+            "xess-sr: what it was handed"
+        );
+        *g = None;
+    }
+}
+
 fn mv_scale_sign() -> f32 {
     static SIGN: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *SIGN.get_or_init(|| {
@@ -629,7 +708,13 @@ pub(crate) fn dispatch(
     };
 
     let sign = mv_scale_sign();
-    let mv_scale = [d.motion_vector_scale[0] * sign, d.motion_vector_scale[1] * sign];
+    let live = LIVE_SIGNS.load(Ordering::Relaxed);
+    let mv_scale = [
+        d.motion_vector_scale[0] * sign * sign_of(live, 2),
+        d.motion_vector_scale[1] * sign * sign_of(live, 3),
+    ];
+    let jitter = [d.jitter[0] * sign_of(live, 0), d.jitter[1] * sign_of(live, 1)];
+    note_dispatch(d, inst.ffx_flags, generation.init_flags, mv_scale, jitter);
     let velocity = (inst.last_mv_scale != Some(mv_scale)).then_some(mv_scale);
     inst.last_mv_scale = Some(mv_scale);
 
@@ -661,8 +746,8 @@ pub(crate) fn dispatch(
             std::ptr::null_mut()
         },
         output_texture: out_tex.as_raw(),
-        jitter_offset_x: d.jitter[0],
-        jitter_offset_y: d.jitter[1],
+        jitter_offset_x: jitter[0],
+        jitter_offset_y: jitter[1],
         exposure_scale: if d.pre_exposure > 0.0 {
             d.pre_exposure
         } else {

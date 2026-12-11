@@ -60,7 +60,7 @@ $floors = @(0.0, 0.05, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1.0)
 $texSizes = @(128, 256, 512, 1024)
 
 function Default-State {
-    $s = [ordered]@{ groups = [ordered]@{}; ambient = 1.5; floor = 0.15; texmax = 256 }
+    $s = [ordered]@{ groups = [ordered]@{}; ambient = 1.5; floor = 0.15; texmax = 256; xess = '1,1,1,1' }
     foreach ($g in $groups) { $s.groups[$g[0]] = $g[2] }
     $s
 }
@@ -72,6 +72,7 @@ function Load-State {
             foreach ($g in $groups) { if ($null -ne $j.groups.($g[0])) { $s.groups[$g[0]] = [int]$j.groups.($g[0]) } }
             if ($j.ambient) { $s.ambient = [double]$j.ambient }
             if ($j.texmax) { $s.texmax = [int]$j.texmax }
+            if ($j.xess) { $s.xess = [string]$j.xess }
             if ($null -ne $j.floor) { $s.floor = [double]$j.floor }
         } catch { }
     }
@@ -83,6 +84,8 @@ function Save-State($s) {
     [void]$sb.AppendLine('# written by scripts\igpu\menu.ps1; the layer re-reads it twice a second')
     [void]$sb.AppendLine(('@ambient={0}' -f ([string]$s.ambient).Replace(',', '.')))
     [void]$sb.AppendLine("@texmax=$($s.texmax)")
+    # XeSS signs: jitter x, y and motion vectors x, y (sr.rs `read_live`)
+    [void]$sb.AppendLine("@xess=$($s.xess)")
     [void]$sb.AppendLine(('@floor={0}' -f ([string]$s.floor).Replace(',', '.')))
     foreach ($g in $groups) {
         $rate = $s.groups[$g[0]]

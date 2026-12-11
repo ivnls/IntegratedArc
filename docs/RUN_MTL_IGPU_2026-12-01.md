@@ -1911,3 +1911,12 @@ balanced mode, then Fn+Q.
 The trees were blurred at 128 px. 256 px with a 1024 MB allowance (`020416`): 7.3 fps, textures
 peak 944 MB (641 at 128), card peak 7081 of 7600 MB, no failure. 512 px with 1792 MB (`021035`,
 shortened): 6.3 fps, textures 922 MB, no failure. Default now 256 px, 1024 MB.
+
+### 5.43 XeSS: what it is handed, and its signs live (2026-12-11)
+
+A log line every 120 upscales (`xess-sr: what it was handed`) and a live line `@xess=jx,jy,mx,my`.
+In the boat scenes (`021841`): FidelityFX flags `0x29` (HDR, inverted depth, auto exposure) mapped
+to XeSS `0x102`; 960x540 to 1280x720; jitter over the whole -0.5..0.5 pixel; history reset 0-4
+times in 120 frames (11 at the scene cuts). Flipping the jitter's x, y, both, or the motion vectors
+changed nothing seen: the grain on the leaves is not a sign mismatch. The neon-green trees are large
+smooth blobs, unlike the dithered trees beside them, in every phase.
