@@ -1920,3 +1920,14 @@ to XeSS `0x102`; 960x540 to 1280x720; jitter over the whole -0.5..0.5 pixel; his
 times in 120 frames (11 at the scene cuts). Flipping the jitter's x, y, both, or the motion vectors
 changed nothing seen: the grain on the leaves is not a sign mismatch. The neon-green trees are large
 smooth blobs, unlike the dithered trees beside them, in every phase.
+
+### 5.44 The neon-green trees: leaves before their textures arrive (2026-12-11)
+
+Not the far trees' stand-ins (`PS_Imposter*`, `VS_ImposterTransform`) nor the low-detail foliage
+(`*PropFoliageDeferredLod*`): with either or both left out (`022911`) the neon stays, on the full
+trees. The trees' ray-tracing resolves are already left out without a structure builder. Fourteen
+pictures 30 s apart (`023847`) against the queue of textures waiting for title memory: neon at
++118 s (6,491 waiting), none from +150 s on (4,915 and falling), none in play after the cutscenes
+(300-1,100 waiting): the leaves drawn with the title's smallest mips while their textures stream in
+(alpha-clipped leaves at a few texels are solid blobs). Worse in the boat cutscenes, which change
+place before the queue drains; at 256 px the queue is longer than at 128.
