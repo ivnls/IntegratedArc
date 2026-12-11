@@ -6282,6 +6282,16 @@ fn claim_heap_buffer_frame(host_id: u64, frame: u64) -> bool {
 static HEAP_BUFFER_RANGES: std::sync::Mutex<Option<crate::turbo::FastMap<u64, BufferSweep>>> =
     std::sync::Mutex::new(None);
 
+/// The ids of the copies the heap buffer passes hold (a slot of a view
+/// heap views them), for the log of what keeps windows alive.
+pub(crate) fn heap_held_ids() -> std::collections::HashSet<u64> {
+    let kept = HEAP_BUFFER_RANGES.lock().unwrap_or_else(|e| e.into_inner());
+    kept.iter()
+        .flat_map(|m| m.values())
+        .flat_map(|s| s.spans.iter().map(|span| span.id))
+        .collect()
+}
+
 fn heap_buffer_pass_if_needed(
     heap: &crate::descriptor::HeapBacking,
     host: &crate::descriptor::host::HostHeap,

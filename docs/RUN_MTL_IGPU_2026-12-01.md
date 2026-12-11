@@ -1948,3 +1948,15 @@ the iGPU) and ~500 buffers made again every 4.5 s. Drains now at most every 30 s
 At the player's choice: 128 px and 640 MB again (5.42's 256 px stays one switch away: `-TextureMax 256 -TextureMB 1024`, or the menu's T).
 
 Then the allowance to 1024 MB at 128 px (textures had peaked at ~640 MB, the old allowance; 1024 MB ran clean at 256 px, `020416`).
+
+### 5.47 Long runs run out of card memory: the view heap holds the copies (2026-12-11)
+
+A 55-minute play (`011445`) ended in `0x8007000E`: card memory 6.0 -> 7.5 GB while the DXGI budget
+fell 8.3 -> 7.5 GB; copies of title memory 2.1 -> 3.7 GB (windows asked for without a length 0.9 -> 1.8 GB),
+render targets 1.2 -> 1.6 GB, textures squeezed to 0.4 GB. A log line every 30 s now says what keeps
+each window (`windows of title memory kept`): in the boat scenes (`105914`) ~1.4 GB of ~1.7 GB is held by
+the heap buffer passes (`HEAP_BUFFER_RANGES`: one copy per buffer view a slot of the view heap holds,
+for shaders that index the heap), 100-300 MB by lists in flight, almost nothing by descriptor slots'
+own references or recent use. The title leaves views of memory it no longer uses in its heap; nothing
+tells the layer which (no hook sees the title's allocator free them), and a slot's copy let go under a
+view a shader still indexes is a page fault.

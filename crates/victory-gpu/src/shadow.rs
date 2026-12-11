@@ -1785,6 +1785,9 @@ pub(crate) fn let_go_idle() {
     let gone: Vec<Arc<Shadow>> = {
         // Held from the look to the removal: `loose` hands a copy out
         // under the same lock, so none is handed out in between.
+        // Read before the table's lock: the heap passes take that lock
+        // under their own.
+        let heap_ids = note_due().then(crate::draw::heap_held_ids);
         let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
         if map.is_empty() {
             Vec::new()
@@ -1802,6 +1805,9 @@ pub(crate) fn let_go_idle() {
             } else {
                 crate::residency::ram_idle_ms()
             };
+            if let Some(ids) = &heap_ids {
+                note_kept(&map, idle_ms, IDLE_FRAMES, ids);
+            }
             let idle: Vec<(u64, u64)> = map
                 .iter()
                 .filter(|(_, s)| {
@@ -1829,6 +1835,74 @@ pub(crate) fn let_go_idle() {
         crate::host::retire(shadow);
     }
     trim_snapshot_pool_to(idle_snapshot_pool_limit());
+}
+
+/// About every 30 s, for the log: the windows alive (each copy once) by
+/// what keeps [`let_go_idle`] from letting them go, first reason first:
+/// another holder of the copy (a list, a heap pass, a submission), a card
+/// side the card owns, another holder of its host buffer (a descriptor slot),
+/// asked for lately; else idle. Counts and MiB, of windows asked for without
+/// a length and with one. Long runs ran out of memory with the windows
+/// asked for without a length grown from 0.9 to 1.8 GB (run log 5.47).
+fn note_due() -> bool {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(30)) {
+        return false;
+    }
+    *last = Some(std::time::Instant::now());
+    true
+}
+
+fn note_kept(
+    map: &BTreeMap<(u64, u64), Arc<Shadow>>,
+    idle_ms: u64,
+    idle_frames: u64,
+    heap_ids: &std::collections::HashSet<u64>,
+) {
+    // [reason][unsized]: (count, bytes)
+    let mut by = [[(0u64, 0u64); 2]; 7];
+    let mut seen = std::collections::HashSet::new();
+    for s in map.values().filter(|s| seen.insert(Arc::as_ptr(s) as usize)) {
+        // The map holds each copy once per key it stands under.
+        let keys = map.values().filter(|o| Arc::ptr_eq(o, s)).count();
+        let reason = if Arc::strong_count(s) > keys && heap_ids.contains(&s.id()) {
+            6
+        } else if Arc::strong_count(s) > keys {
+            0
+        } else if keys > 1 {
+            // Under several keys: `let_go_idle` asks for a strong count of 1.
+            5
+        } else if s.has_card_owned.load(Ordering::Acquire) {
+            1
+        } else if crate::host::references(&s.buffer) > 1 {
+            2
+        } else if !crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, idle_frames) {
+            3
+        } else {
+            4
+        };
+        let k = usize::from(s.unsized_asks.load(Ordering::Relaxed) != 0);
+        by[reason][k].0 += 1;
+        by[reason][k].1 += s.len;
+    }
+    let f = |r: usize| {
+        format!(
+            "{}/{} MiB unsized, {}/{} MiB sized",
+            by[r][1].0, by[r][1].1 >> 20, by[r][0].0, by[r][0].1 >> 20
+        )
+    };
+    tracing::info!(
+        held = f(0),
+        card_owned = f(1),
+        slot = f(2),
+        recent = f(3),
+        idle = f(4),
+        several_keys = f(5),
+        heap_slots = f(6),
+        idle_ms,
+        "windows of title memory kept, by what keeps them"
+    );
 }
 
 /// The windows of memory outside buffers (each copy once) and their bytes.
