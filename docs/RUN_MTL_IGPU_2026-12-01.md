@@ -1942,3 +1942,7 @@ skipped frames (`025041`). Indirect compaction spent 20-80 ms a frame of the rec
 the iGPU) and ~500 buffers made again every 4.5 s. Drains now at most every 30 s
 (`VICTORY_INDIRECT_POOL_DRAIN_S`): 500 made in ~2 min, split's scratch 20-48 ms -> 0.05 ms; fps the same
 (7.0, 7.0 with the old drains, 6.3-7.4; `031639`, `032326`, `033012`). batch_open still waits ~18 ms.
+
+### 5.46 Textures back to 128 px by default (2026-12-11)
+
+At the player's choice: 128 px and 640 MB again (5.42's 256 px stays one switch away: `-TextureMax 256 -TextureMB 1024`, or the menu's T).
