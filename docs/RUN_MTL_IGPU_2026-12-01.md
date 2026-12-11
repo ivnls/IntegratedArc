@@ -1995,3 +1995,15 @@ XOR swizzle, but ~600 of every ~2,600 made are levels-on-demand textures (`Creat
 making took 0.237 ms a texture on average. `VICTORY_LEVELS_ON_DEMAND=0` (`124834` against the next run): making
 0.149 ms, the pass's time in 5 min 30.0 -> 15.3 s, due textures at 30 s 7,082 -> 3,271, textures 552 -> 628 MB,
 card memory 5.68 -> 5.58 GB, fps 8.4 -> 7.5 (within the scene's spread). Off by default in `run_igpu.ps1`.
+
+### 5.51 The title's streaming pool budget (2026-12-11)
+
+After the driving run with levels on demand off (`133150`): fps 5.6 -> 7.4, the pass 52 -> 13 ms a frame, but the
+textures' allowance full (640 of 640 MB) and the iGPU starved at times: textures now wait for room, not time.
+
+`VICTORY_STREAM_BUDGET_MB` (`apps/victory/src/streambudget.rs`, off unless set): LARP-no-rtx v1.3.8's lowered pool budget
+(same build, its offsets), keeping the title's pager: the pool's and the ten category budgets lowered in ratio at
+the title's graphics init, the title's own lent back while it holds its streaming pause. The title's own here is
+3,977 MB (a Series S). 2,048 MB (`134419`): the pool full at 2,048, fps 8.4 -> 5.2, copies not smaller (2,765 MiB);
+the pause's loan held, no failure. 3,000 MB (LARP's figure for cards under 10 GB) not measured yet; what it is for,
+the ~50-minute growth (5.47), needs a long play.
