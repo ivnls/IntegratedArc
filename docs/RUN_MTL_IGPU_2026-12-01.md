@@ -1946,3 +1946,5 @@ the iGPU) and ~500 buffers made again every 4.5 s. Drains now at most every 30 s
 ### 5.46 Textures back to 128 px by default (2026-12-11)
 
 At the player's choice: 128 px and 640 MB again (5.42's 256 px stays one switch away: `-TextureMax 256 -TextureMB 1024`, or the menu's T).
+
+Then the allowance to 1024 MB at 128 px (textures had peaked at ~640 MB, the old allowance; 1024 MB ran clean at 256 px, `020416`).
