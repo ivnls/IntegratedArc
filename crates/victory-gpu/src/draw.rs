@@ -1193,6 +1193,52 @@ pub(crate) static HEAP_TEXTURES_PARTLY: [AtomicU64; 3] = [const { AtomicU64::new
 /// `[1]` direct_fallback, `[2]` sweep_reclaim_us, `[3]` last_rechecked_total.
 static HEAP_TEXTURES_BREAKDOWN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
+/// Where the textures-by-index pass spends its time, for a log line every
+/// 5 s: [0] the recheck fingerprints, [1] the mapping checks, [2] making and
+/// staging a texture (`readable_resolved`), [3] its view (`mirror_or_defer`),
+/// [4] the fingerprint after an upload, [5] the whole serving loop; counts beside.
+static UPLOAD_PHASE: [[AtomicU64; 2]; 18] = [const { [const { AtomicU64::new(0) }; 2] }; 18];
+
+/// [6..14) of [`UPLOAD_PHASE`]: the time since the last mark, then the mark moved on.
+fn lap(i: usize, mark: &mut std::time::Instant) {
+    upload_phase(i, *mark);
+    *mark = std::time::Instant::now();
+}
+
+fn upload_phase(i: usize, since: std::time::Instant) {
+    UPLOAD_PHASE[i][0].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+    UPLOAD_PHASE[i][1].fetch_add(1, Ordering::Relaxed);
+}
+
+fn log_upload_phases() {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        match *last {
+            Some(t) if t.elapsed() < std::time::Duration::from_secs(5) => return,
+            _ => *last = Some(std::time::Instant::now()),
+        }
+    }
+    let take = |i: usize| {
+        (
+            UPLOAD_PHASE[i][0].swap(0, Ordering::Relaxed) as f64 / 1000.0,
+            UPLOAD_PHASE[i][1].swap(0, Ordering::Relaxed),
+        )
+    };
+    let p: Vec<(f64, u64)> = (0..18).map(take).collect();
+    let laps: Vec<String> = (6..18).map(|i| format!("{}:{:.0}/{}", i, p[i].0, p[i].1)).collect();
+    tracing::info!(
+        serve_ms = format!("{:.0} in {} passes", p[5].0, p[5].1),
+        make_and_stage_ms = format!("{:.0} for {}", p[2].0, p[2].1),
+        view_ms = format!("{:.0} for {}", p[3].0, p[3].1),
+        mapping_checks_ms = format!("{:.0} for {}", p[1].0, p[1].1),
+        recheck_prints_ms = format!("{:.0} for {}", p[0].0, p[0].1),
+        upload_prints_ms = format!("{:.0} for {}", p[4].0, p[4].1),
+        laps_ms = laps.join(" "),
+        "textures picked by index, the last 5 s: where the pass's time went"
+    );
+}
+
 pub(crate) fn take_heap_textures_breakdown() -> (u64, u64, u64, u64) {
     let ahead_ok = HEAP_TEXTURES_BREAKDOWN[0].swap(0, Ordering::Relaxed);
     let direct_fallback = HEAP_TEXTURES_BREAKDOWN[1].swap(0, Ordering::Relaxed);
@@ -3122,6 +3168,7 @@ impl State {
                 &mut probe_elapsed,
                 is_probe.then(std::time::Instant::now),
             );
+            let mut mark = std::time::Instant::now();
             if index >= host.count() {
                 continue;
             }
@@ -3145,7 +3192,10 @@ impl State {
             // only a changed texture is uploaded again.
             // `VICTORY_HEAP_RECHECK=0`: uploaded once, as before.
             if let Some((at, len, print, looks, uploaded)) = host.texture_slot_checked(index) {
-                if crate::texture::fingerprint(at, len) == print {
+                let t0 = std::time::Instant::now();
+                let same = crate::texture::fingerprint(at, len) == print;
+                upload_phase(0, t0);
+                if same {
                     HEAP_TEXTURES_RECHECKED[0].fetch_add(1, Ordering::Relaxed);
                     match RECHECK_FRAMES.get(usize::from(looks) + 1) {
                         Some(wait) => {
@@ -3168,6 +3218,7 @@ impl State {
                     );
                 }
             }
+            lap(6, &mut mark);
             let Some(handle) = heap.handle(index) else {
                 continue;
             };
@@ -3190,6 +3241,7 @@ impl State {
                 host.texture_slot_done(index, write, None);
                 continue;
             };
+            lap(7, &mut mark);
             let mut partly = None;
             let mut placed_mapped: Option<(u64, u64)> = None;
             if let View::Placed(false, resource, desc) = &raw_view
@@ -3202,7 +3254,9 @@ impl State {
                     crate::resource::placed_bytes_from(resource, crate::resource::first_mip(desc))
                         .unwrap_or(1);
                 let start = diag.then(std::time::Instant::now);
+                let t0 = std::time::Instant::now();
                 let mapped = crate::texture::mapped_bytes(address as *const u8, len as usize);
+                upload_phase(1, t0);
                 if let Some(start) = start { note(Metric::StreamMappedUs, start.elapsed().as_micros() as u64); }
                 if mapped == 0 {
                     note(Metric::StreamUnmapped, 1);
@@ -3227,6 +3281,7 @@ impl State {
                     partly = Some(mapped);
                 }
             }
+            lap(8, &mut mark);
             // A texture object the host renders to or writes holds the
             // host's own contents: nothing to bring up to date, and this
             // pass is no use of it (its host copy is made when something
@@ -3262,6 +3317,7 @@ impl State {
                 }
                 continue;
             }
+            lap(9, &mut mark);
             let resource = match placed.as_ref().or(Some(&raw_view)) {
                 Some(&View::Shader(resource, _)) => resource as This,
                 _ => {
@@ -3270,9 +3326,11 @@ impl State {
                     continue;
                 }
             };
+            lap(14, &mut mark);
             let title_fills = crate::resource::host_resource(resource)
                 .as_ref()
                 .is_some_and(crate::texture::title_written);
+            lap(15, &mut mark);
             if crate::residency::take_staging_deferred() || crate::residency::upload_refused() {
                 note(Metric::StreamStageBlock, 1);
                 host.texture_slot_later(index, write, frame, most);
@@ -3292,8 +3350,10 @@ impl State {
                 // a render target, a depth or unordered access texture: the host's own
                 let _ = host.mirror(index, handle, true);
                 host.texture_slot_done(index, write, None);
+                lap(16, &mut mark);
                 continue;
             }
+            lap(17, &mut mark);
             // Prefer the actual resident host copy size (including `Tiled` given bytes)
             // so dropped mips do not consume 4x-16x phantom budget and tiled textures
             // never bypass budget accounting with `bytes == 0`.
@@ -3306,6 +3366,7 @@ impl State {
                         .map(|texture| texture.planes[0].layout.size)
                 })
                 .unwrap_or(0);
+            lap(10, &mut mark);
             if Self::texture_upload_time_exceeded(
                 room,
                 budget.uploaded,
@@ -3358,6 +3419,7 @@ impl State {
             } else {
                 None
             };
+            lap(11, &mut mark);
             let (staged_mem, bytes, whole, pool_block) = if let Some(enq) = ahead_enq {
                 HEAP_TEXTURES_BREAKDOWN[0].fetch_add(1, Ordering::Relaxed);
                 let staged_mem = enq.staged_mem.map(|(at, len)| (at as u64, len as u64));
@@ -3371,7 +3433,9 @@ impl State {
                 let _ = crate::residency::take_staging_deferred();
                 let _ = crate::residency::take_pool_block_deferred();
                 crate::texture::SPECULATIVE.with(|s| s.set(true));
+                let t0 = std::time::Instant::now();
                 readable_resolved(list, sampled.kind, placed.as_ref(), &raw_view);
+                upload_phase(2, t0);
                 crate::texture::SPECULATIVE.with(|s| s.set(false));
                 // A deferred or OOM-refused staging allocation leaves this slot due
                 // so it retries once commit/VRAM headroom recovers, without exposing
@@ -3395,6 +3459,7 @@ impl State {
                 // Publish the host SRV only after the GPU `CopyTextureRegion` finishes
                 // so in-flight frames and earlier command lists never sample uncopied
                 // recycled pool VRAM or uncopied higher mips.
+                let t0 = std::time::Instant::now();
                 let view = mirror_or_defer_texture_resolved(
                     list,
                     heap,
@@ -3404,6 +3469,7 @@ impl State {
                     placed.as_ref(),
                     &raw_view,
                 );
+                upload_phase(3, t0);
                 // A texture view the host refuses removes the device: name it.
                 static GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 if !GONE.load(Ordering::Relaxed)
@@ -3437,6 +3503,7 @@ impl State {
                 let pool_block = crate::resource::made_copy(resource).and_then(|c| c.pool_block);
                 (staged_mem, bytes, whole, pool_block)
             };
+            lap(12, &mut mark);
             let again = match partly {
                 Some(mapped) => Some((frame + 1, mapped)),
                 None => (!whole).then_some((frame + 120, 0)),
@@ -3470,11 +3537,14 @@ impl State {
             match memory_span {
                 // Whole and uploaded: looked at again (see above).
                 Some((at, len)) => {
+                    let t0 = std::time::Instant::now();
                     let print = crate::texture::fingerprint(at, len);
+                    upload_phase(4, t0);
                     host.texture_slot_recheck(index, write, frame + RECHECK_FRAMES[0], (at, len), print, 0, frame);
                 }
                 None => host.texture_slot_done(index, write, again),
             }
+            lap(13, &mut mark);
         }
         // Charge only `upload_elapsed` against `budget.elapsed` so heavy sweep/reclaim
         // work during scene transitions never starves texture uploads to 0.
@@ -3496,6 +3566,8 @@ impl State {
             total_elapsed.as_micros() as u64,
         );
         crate::profiler::add(crate::profiler::Metric::TexRefused, refused as u64);
+        upload_phase(5, upload_started);
+        log_upload_phases();
     }
 
     /// For the frame listing, after a dropped dispatch's line: its group

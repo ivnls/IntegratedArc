@@ -1983,3 +1983,15 @@ on top of `igpu` (`115206`): copies 2,361 MiB against 2,254, fps 6.1 against 7.5
 (`inplace.rs`), which needs its section made committed: not done.
 
 The texture allowance back to 640 MB (5.46's 1 GB took ~400 MB of the room long runs run out of, 5.47).
+
+### 5.50 Where the textures-by-index pass's time goes; levels on demand off (2026-12-11)
+
+Driving through the city (`121746`, `VICTORY_STREAM_DIAG=1`): every pass stops on its time (about one time stop a
+frame, none on bytes, room, admission or staging), 7-12k textures due all the way, 145 s of passes in 11 min.
+Timers through the pass (a line every 5 s, `where the pass's time went`) and on host textures made (every 2,000):
+making and staging, views, mapping checks and fingerprints are small; most of the rest is `host_resource`'s first
+look, which makes the host texture. Pooled `CreatePlacedResource` textures take ~0.05 ms, none committed for an
+XOR swizzle, but ~600 of every ~2,600 made are levels-on-demand textures (`CreateReservedResource` + tile heaps):
+making took 0.237 ms a texture on average. `VICTORY_LEVELS_ON_DEMAND=0` (`124834` against the next run): making
+0.149 ms, the pass's time in 5 min 30.0 -> 15.3 s, due textures at 30 s 7,082 -> 3,271, textures 552 -> 628 MB,
+card memory 5.68 -> 5.58 GB, fps 8.4 -> 7.5 (within the scene's spread). Off by default in `run_igpu.ps1`.

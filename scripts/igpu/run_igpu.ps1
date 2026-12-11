@@ -116,6 +116,9 @@ $settings = [ordered]@{
     CARD_BUFFERS_MB = '512'
     CARD_WINDOWS_MB = '0'
     DSTORAGE_STAGING_MB = '64'
+    # textures whole, not as reserved resources with levels mapped on demand: making those
+    # took half of the by-index pass's time on this iGPU for ~50 MB saved (run log 5.50)
+    LEVELS_ON_DEMAND = '0'
     # copies of title memory on several threads, fewer hash passes (5.30)
     WIDE_REFRESH = '1'
     WIDE_MERGE = '1'

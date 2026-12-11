@@ -1996,6 +1996,12 @@ pub(crate) fn mark_needs_init(this: This) {
     }
 }
 
+/// For the made-textures line: [0] microseconds waiting for a texture's
+/// lock, [1] looks; [2] microseconds making host sides, [3] made, [4] of
+/// them in `descriptor::texture_made`.
+#[cfg(windows)]
+static HOSTED_US: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
 /// The host side of title texture `this`: made now if it is not there and
 /// `make` says so. `None` for buffers and for textures the host refuses.
 #[cfg(windows)]
@@ -2005,11 +2011,15 @@ fn hosted(this: This, make: bool) -> Option<Made> {
     if r.desc.dimension == BUFFER {
         return None;
     }
+    let waited = std::time::Instant::now();
     let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+    HOSTED_US[0].fetch_add(waited.elapsed().as_micros() as u64, Relaxed);
+    HOSTED_US[1].fetch_add(1, Relaxed);
     if made.is_none() {
         if !make || r.host.refused.load(Relaxed) {
             return None;
         }
+        let making = std::time::Instant::now();
         let demote_d32 = can_demote_depth_to_d32_for(
             &r.desc,
             depth_drop_stencil_mode(),
@@ -2111,7 +2121,11 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         *made = Some((host.clone(), twin));
         // Slots the title wrote with views of it while it had no host copy
         // are made before the next submission runs.
+        let slots = std::time::Instant::now();
         crate::descriptor::texture_made(this as usize, Some(&host));
+        HOSTED_US[4].fetch_add(slots.elapsed().as_micros() as u64, Relaxed);
+        HOSTED_US[2].fetch_add(making.elapsed().as_micros() as u64, Relaxed);
+        HOSTED_US[3].fetch_add(1, Relaxed);
     }
     r.host.used.store(crate::host::moment(), Relaxed);
     made.clone()
@@ -3285,6 +3299,65 @@ fn resolve_host_texture_desc(
 /// and 16 MiB placed-heap pooling for title-filled textures.
 #[cfg(windows)]
 fn host_texture_ex(
+    desc: &ResourceDesc,
+    state: u32,
+    clear: *const c_void,
+    title_address: usize,
+    base: u32,
+    demote_d32: bool,
+) -> HostTextureResult {
+    let started = std::time::Instant::now();
+    let out = host_texture_ex_inner(desc, state, clear, title_address, base, demote_d32);
+    note_texture_made(desc, &out, started.elapsed());
+    out
+}
+
+/// Host textures made, for a log line every 2,000: by the way they were made
+/// (pooled, placed in an alias pool, committed), the time each way took, and
+/// of the committed title-filled ones how many the pool turned away for an
+/// XOR swizzle (run log 5.50).
+#[cfg(windows)]
+fn note_texture_made(desc: &ResourceDesc, out: &HostTextureResult, took: std::time::Duration) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    // [pooled, alias pool, committed, other]: count, microseconds
+    static BY: [[AtomicU64; 2]; 4] = [const { [const { AtomicU64::new(0) }; 2] }; 4];
+    static XOR: AtomicU64 = AtomicU64::new(0);
+    static ALL: AtomicU64 = AtomicU64::new(0);
+    let way = match out {
+        HostTextureResult::Made(_, _, _, Some(_), _, _) => 0,
+        HostTextureResult::Made(_, _, _, None, true, _) => 1,
+        HostTextureResult::Made(_, _, _, None, false, _) => 2,
+        _ => 3,
+    };
+    if way == 2 && fills(desc) && texture_layout(desc).is_some_and(|t| t.planes[0].layout.desc.swizzle.xor()) {
+        XOR.fetch_add(1, Relaxed);
+    }
+    BY[way][0].fetch_add(1, Relaxed);
+    BY[way][1].fetch_add(took.as_micros() as u64, Relaxed);
+    if (ALL.fetch_add(1, Relaxed) + 1).is_multiple_of(2000) {
+        let take = |i: usize| {
+            let n = BY[i][0].swap(0, Relaxed);
+            let us = BY[i][1].swap(0, Relaxed);
+            format!("{n} in {:.0} ms ({:.3} each)", us as f64 / 1000.0, us as f64 / 1000.0 / n.max(1) as f64)
+        };
+        tracing::info!(
+            pooled = take(0),
+            alias_pool = take(1),
+            committed = take(2),
+            other = take(3),
+            committed_for_xor = XOR.swap(0, Relaxed),
+            lock_wait_ms = HOSTED_US[0].swap(0, Relaxed) as f64 / 1000.0,
+            looks = HOSTED_US[1].swap(0, Relaxed),
+            making_ms = HOSTED_US[2].swap(0, Relaxed) as f64 / 1000.0,
+            made = HOSTED_US[3].swap(0, Relaxed),
+            slots_ms = HOSTED_US[4].swap(0, Relaxed) as f64 / 1000.0,
+            "host textures made, the last 2,000"
+        );
+    }
+}
+
+#[cfg(windows)]
+fn host_texture_ex_inner(
     desc: &ResourceDesc,
     state: u32,
     clear: *const c_void,
