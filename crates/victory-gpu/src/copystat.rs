@@ -683,7 +683,7 @@ fn log_memory() {
     let staged = crate::texture::memory();
     let textures = [0, 1].map(|i| crate::resource::HOST_TEXTURES[i].load(Relaxed));
     let made: Vec<u64> = crate::host::MADE.iter().map(|m| m.load(Relaxed)).collect();
-    let windows = crate::shadow::windows();
+    let windows = crate::shadow::windows_let_go();
     let stagings = crate::texture::let_go();
     let census = crate::resource::census();
     let kinds: Vec<u64> = crate::resource::KINDS.iter().map(|k| k.load(Relaxed)).collect();
@@ -794,7 +794,7 @@ fn log_memory() {
     // so far", what the windows hold and what holds them, and what our own
     // code has allocated.
     let alive: Vec<u64> = crate::host::ALIVE.iter().map(|a| a.load(Relaxed)).collect();
-    let window = crate::shadow::window_use();
+    let window = crate::shadow::window_use_detail();
     let views = crate::descriptor::views_kept();
     let own: Vec<u64> = OWN.iter().map(|o| o.load(Relaxed)).collect();
     tracing::info!(

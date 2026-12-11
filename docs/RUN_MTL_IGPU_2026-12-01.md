@@ -2033,3 +2033,9 @@ offline (`decode_speed`), ~45 us in play either way. `VICTORY_APU_AHEAD` (on): t
 on the low-power cores the title is kept off (16-17, `placement::idle_low_power`), a dequeue running one not run yet
 (`190134`): ~2 ms a second left on the title's threads (~1.5 % of the packets), ~290 ms a second on cores 16-17, no
 failure, fps 7.2 in the boat scenes.
+
+The diagnostics build compiles again (`shadow.rs`'s diagnostics `windows` / `window_use` renamed `windows_let_go` /
+`window_use_detail`; they clashed with the plain ones since the upstream merge). With `VICTORY_D3D12_DEBUG=1` (`190934`)
+no debug layer loads: the Agility SDK's `CreateDeviceFactory` still fails (`0x887E0003`, 4.2) and the system runtime has
+no layer (`0x887A002D`, Graphics Tools not installed); Developer Mode is off. So the 15 refused mesh pipelines' reason is
+still unknown: Developer Mode (a preview runtime's condition) or the Graphics Tools feature would show it.

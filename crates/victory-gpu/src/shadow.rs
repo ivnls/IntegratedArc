@@ -1718,7 +1718,7 @@ static LET_GO: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// bytes, and of the bytes of the windows alive, how many lie between the
 /// lowest and the highest address ever asked for in each.
 #[cfg(feature = "diagnostics")]
-pub(crate) fn windows() -> [u64; 3] {
+pub(crate) fn windows_let_go() -> [u64; 3] {
     let asked: u64 = {
         let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
         loose
@@ -1742,7 +1742,7 @@ pub(crate) fn windows() -> [u64; 3] {
 /// for without a length (root views, which keep the 4 MiB grid) and their
 /// bytes; and the window grid in bytes ([`window`]).
 #[cfg(feature = "diagnostics")]
-pub(crate) fn window_use() -> [u64; 8] {
+pub(crate) fn window_use_detail() -> [u64; 8] {
     let mut out = [0u64; 8];
     let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
     for s in loose.values() {
