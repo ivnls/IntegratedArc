@@ -1960,3 +1960,14 @@ for shaders that index the heap), 100-300 MB by lists in flight, almost nothing 
 own references or recent use. The title leaves views of memory it no longer uses in its heap; nothing
 tells the layer which (no hook sees the title's allocator free them), and a slot's copy let go under a
 view a shader still indexes is a page fault.
+
+### 5.48 Missing textures at a load, and a finer window grid (2026-12-11)
+
+At a load (`110937`, `VICTORY_STREAM_DIAG=1`) ~20-29k textures are due and the pass stops on its time (96 ms a
+frame with catch-up) after ~110-160 uploads (~0.7 ms each): after the first 146 the COPY-queue path is turned down
+(`cap_zero`: card memory reads critical on the iGPU). Letting it run within the iGPU texture allowance
+(`111553`): 13,468 went that way, but the due queue drained slower (6,959 left at 60 s against 1,619) and fps
+fell 7.4 -> 7.0; reverted. The longer wait is the title's: ~18k textures wait for their memory 80-100 s while
+the DirectStorage queue stays empty (`queued=0`, workers mostly idle): the title asks per frame, and frames are
+few. `VICTORY_WINDOW_KB=64` (`112122`): windows with a length 741 -> 555 MiB, without one 855 -> 1,008 MiB, all
+copies 2,282 -> 2,265 MiB, card memory the same: no gain; 256 stays.
