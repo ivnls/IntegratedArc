@@ -1981,3 +1981,5 @@ copy of the title's own streaming cache, which grows to its console size. `textu
 on top of `igpu` (`115206`): copies 2,361 MiB against 2,254, fps 6.1 against 7.5, and a hang (`0x887A0006`,
 70 s into the world, the usual kind): no use. Without a copy the GPU would read the title's page pool itself
 (`inplace.rs`), which needs its section made committed: not done.
+
+The texture allowance back to 640 MB (5.46's 1 GB took ~400 MB of the room long runs run out of, 5.47).

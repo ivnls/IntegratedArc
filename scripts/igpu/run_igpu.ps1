@@ -20,7 +20,7 @@ param(
     [int]$TextureMax = 128,
     [int]$CeilingMB = 4608,
     # Textures the title fills, on an iGPU, past the ceiling (residency::igpu_texture_allowance).
-    [int]$TextureMB = 1024,
+    [int]$TextureMB = 640,
     # The title's output (its own settings block, apps/victory/src/hooks.rs; one of
     # 3840x2160 2560x1440 1920x1080 1664x936 1280x720). The window is 1280x720.
     [string]$Output = '1280x720',
