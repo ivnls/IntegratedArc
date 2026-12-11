@@ -169,7 +169,16 @@ pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool) -> Result<()> {
                     None => "no parsable DXIL program".to_owned(),
                 } + &native;
                 if verbose {
-                    println!("{}{}: {line}", path.display(), source.label());
+                    // The container's own size (DXBC header, byte 24) and the
+                    // first 8 bytes of its BLAKE3: the hash the layer logs and
+                    // the live skip file names.
+                    let size = bytes
+                        .get(24..28)
+                        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+                        .filter(|&n| n > 0 && n <= bytes.len())
+                        .unwrap_or(bytes.len());
+                    let hash = &blake3::hash(&bytes[..size]).to_hex()[..16];
+                    println!("{} {}{}: {line}", hash, path.display(), source.label());
                     for l in &listing {
                         println!("{l}");
                     }
