@@ -119,6 +119,9 @@ $settings = [ordered]@{
     # textures whole, not as reserved resources with levels mapped on demand: making those
     # took half of the by-index pass's time on this iGPU for ~50 MB saved (run log 5.50)
     LEVELS_ON_DEMAND = '0'
+    # the title's streaming pool held to 3000 MB, not its console's 3977: the layer keeps a copy
+    # of it, and its growth ran the card's memory out in long runs (5.47, 5.51; LARP's figure)
+    STREAM_BUDGET_MB = '3000'
     # copies of title memory on several threads, fewer hash passes (5.30)
     WIDE_REFRESH = '1'
     WIDE_MERGE = '1'

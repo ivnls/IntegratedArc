@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
+victory-opus = { path = "crates/victory-opus" }
 victory-core = { path = "crates/victory-core" }
 victory-pe = { path = "crates/victory-pe" }
 victory-loader = { path = "crates/victory-loader" }

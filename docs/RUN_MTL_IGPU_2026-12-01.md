@@ -2016,3 +2016,20 @@ and V: 100, 60, 30, 0 %). The save opens on a cutscene away from the city (`2124
 followed live, no failure; no crowd there to measure. Also looked at: `VICTORY_PATCH_WAITS` (monitorx/mwaitx rewritten
 at their first fault) is already on; `insertq` is emulated each time, ~150-300 a second (~1-3 ms of a second):
 not worth a patch.
+
+### 5.53 Stream budget 3000 MB by default; the audio decoder off the title's threads (2026-12-11)
+
+`STREAM_BUDGET_MB=3000` (`183805`): the pool at 2.2-2.3 GB in the boat scenes, under it, fps 9.2 (6.8 without, the scene's
+spread), no failure: on by default in `run_igpu.ps1` (LARP's figure for cards under 10 GB); it bites only where the pool
+would grow past 3 GB, the long runs.
+
+Pipelines are not what the drive's hitches are (`133150`): nothing was being made (`making=0`; `pso_build` is a running
+total). 15 mesh pipelines are refused by the driver (`E_INVALIDARG`), all alpha prepasses (breakable glass, peds, skin,
+spatter, the windscreen wiper's mask): ~44 draws a frame left out; a diagnostics build with the debug layer is next.
+
+The Opus decodes cost 220-355 ms of the title's threads a second (`184455`, ~45-70k packets in 10 s). libopus 1.5.2 (`crates/victory-opus`,
+`third-party/opus-1.5.2`, from LARP-no-rtx; `VICTORY_OPUS=pure` for opus-pure): 25.1 against 27.4 us a 20 ms stereo packet
+offline (`decode_speed`), ~45 us in play either way. `VICTORY_APU_AHEAD` (on): the commands run by a below-normal thread
+on the low-power cores the title is kept off (16-17, `placement::idle_low_power`), a dequeue running one not run yet
+(`190134`): ~2 ms a second left on the title's threads (~1.5 % of the packets), ~290 ms a second on cores 16-17, no
+failure, fps 7.2 in the boat scenes.

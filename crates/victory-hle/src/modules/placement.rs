@@ -107,6 +107,32 @@ fn main_cache() -> u64 {
     caches.iter().filter(|c| Some(c.0) == largest).fold(0, |a, c| a | c.1)
 }
 
+/// The low-power cores the title is kept off (16-17 on a Core Ultra 5 125H):
+/// the slowest class outside the main cache, while the title's placement
+/// leaves them out; 0 when there are none or the title may use them. Work of
+/// the layer's no title thread waits on at once goes there (the audio
+/// decoder's, `apu.rs`).
+pub(crate) fn idle_low_power() -> u64 {
+    static MASK: OnceLock<u64> = OnceLock::new();
+    *MASK.get_or_init(|| {
+        if low_power_too() || mode() != Mode::Slow {
+            return 0;
+        }
+        let Some(better) = better() else { return 0 };
+        let main = main_cache();
+        if main == 0 {
+            return 0;
+        }
+        let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
+        let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
+        let (mut allowed, mut system) = (0usize, 0usize);
+        if get(process, &mut allowed, &mut system) == 0 {
+            return 0;
+        }
+        allowed as u64 & !better & !main
+    })
+}
+
 /// `VICTORY_LP_CORES=1`: in `slow` mode the title may run on the low-power
 /// cores too (as before); otherwise only on the E-cores under the main cache.
 fn low_power_too() -> bool {

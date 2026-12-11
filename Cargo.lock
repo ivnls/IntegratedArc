@@ -707,6 +707,7 @@ dependencies = [
  "victory-formats",
  "victory-gpu",
  "victory-loader",
+ "victory-opus",
  "victory-pe",
  "windows",
  "windows-core",
@@ -727,6 +728,13 @@ dependencies = [
  "victory-core",
  "victory-pe",
  "windows-sys",
+]
+
+[[package]]
+name = "victory-opus"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

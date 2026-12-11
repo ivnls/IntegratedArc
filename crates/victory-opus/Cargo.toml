@@ -1,0 +1,16 @@
+[package]
+name = "victory-opus"
+description = "The reference Opus decoder (libopus 1.5.2, Xiph.Org, BSD-3-Clause), built from its source folder, for the console's audio decoder; ported from LARP-no-rtx v1.3.8's larp-opus."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+links = "opus"
+
+[build-dependencies]
+cc = "1"
+
+[lints]
+workspace = true
