@@ -12,6 +12,7 @@ mod heap_events;
 mod hooks;
 #[cfg(windows)]
 mod streambudget;
+mod population;
 mod settings;
 mod inspect;
 #[cfg(windows)]

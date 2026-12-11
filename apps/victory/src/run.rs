@@ -197,6 +197,7 @@ pub fn run(
     }
     crate::hooks::install(&hash, image.base());
     crate::streambudget::install(&hash, image.base());
+    crate::population::install(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
     // The title's own settings (VICTORY_OUTPUT, VICTORY_GAME_SETTINGS).
     crate::settings::settings(image.base());

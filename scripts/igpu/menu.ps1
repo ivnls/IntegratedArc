@@ -58,9 +58,11 @@ $levels = @(0.5, 1.0, 1.5, 2.0, 3.0, 4.0)
 # The least light in the shadows (layer: @floor=, ambient.rs `least`).
 $floors = @(0.0, 0.05, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1.0)
 $texSizes = @(128, 256, 512, 1024)
+# Pedestrians and vehicles (population.rs): P and V step through these.
+$popLevels = @(1.0, 0.6, 0.3, 0.0)
 
 function Default-State {
-    $s = [ordered]@{ groups = [ordered]@{}; ambient = 1.5; floor = 0.15; texmax = 128; xess = '1,1,1,1' }
+    $s = [ordered]@{ groups = [ordered]@{}; ambient = 1.5; floor = 0.15; texmax = 128; xess = '1,1,1,1'; crowd = 1.0; traffic = 1.0 }
     foreach ($g in $groups) { $s.groups[$g[0]] = $g[2] }
     $s
 }
@@ -73,6 +75,8 @@ function Load-State {
             if ($j.ambient) { $s.ambient = [double]$j.ambient }
             if ($j.texmax) { $s.texmax = [int]$j.texmax }
             if ($j.xess) { $s.xess = [string]$j.xess }
+            if ($null -ne $j.crowd) { $s.crowd = [double]$j.crowd }
+            if ($null -ne $j.traffic) { $s.traffic = [double]$j.traffic }
             if ($null -ne $j.floor) { $s.floor = [double]$j.floor }
         } catch { }
     }
@@ -86,6 +90,9 @@ function Save-State($s) {
     [void]$sb.AppendLine("@texmax=$($s.texmax)")
     # XeSS signs: jitter x, y and motion vectors x, y (sr.rs `read_live`)
     [void]$sb.AppendLine("@xess=$($s.xess)")
+    # pedestrians and traffic, 0 to 1.5 (apps/victory population.rs)
+    [void]$sb.AppendLine(('@crowd={0}' -f ([string]$s.crowd).Replace(',', '.')))
+    [void]$sb.AppendLine(('@traffic={0}' -f ([string]$s.traffic).Replace(',', '.')))
     [void]$sb.AppendLine(('@floor={0}' -f ([string]$s.floor).Replace(',', '.')))
     foreach ($g in $groups) {
         $rate = $s.groups[$g[0]]
@@ -117,7 +124,7 @@ while ($true) {
     Clear-Host
     $running = [bool](Get-Process integratedarc, victory -ErrorAction SilentlyContinue)
     Write-Host ("  Menu iGPU  -  jogo {0}  -  arquivo: {1}" -f $(if ($running) { 'RODANDO' } else { 'fechado' }), $skipFile)
-    Write-Host '  setas: mover   Enter/espaco ou +/-: mudar   T: texturas   D: padrao   Q: sair'
+    Write-Host '  setas: mover   Enter/espaco ou +/-: mudar   T: texturas   P: pedestres   V: veiculos   D: padrao   Q: sair'
     Write-Host ''
     for ($i = 0; $i -lt $rows; $i++) {
         $mark = if ($i -eq $sel) { '>' } else { ' ' }
@@ -133,6 +140,7 @@ while ($true) {
             Write-Host (" {0} Textura maxima (novas texturas): {1} px" -f $mark, $s.texmax) -ForegroundColor Green
         }
     }
+    Write-Host ("   Pedestres: {0:P0}   Veiculos: {1:P0}  (P e V; menos = menos CPU na cidade, aos poucos)" -f [double]$s.crowd, [double]$s.traffic) -ForegroundColor Green
     Write-Host ''
     Write-Host '  Mudancas valem em ~0,5 s. Textura maxima vale para texturas carregadas depois.'
     Write-Host '  Grupos marcados "escurece!" apagam a luz ambiente. Enter/+ sobe, - desce (luz e piso).'
@@ -144,6 +152,8 @@ while ($true) {
         'Q'         { return }
         'D'         { $s = Default-State }
         'T'         { $s.texmax = $texSizes[([array]::IndexOf($texSizes, [int]$s.texmax) + 1) % $texSizes.Count] }
+        'P'         { $s.crowd = $popLevels[([array]::IndexOf($popLevels, [double]$s.crowd) + 1) % $popLevels.Count] }
+        'V'         { $s.traffic = $popLevels[([array]::IndexOf($popLevels, [double]$s.traffic) + 1) % $popLevels.Count] }
         { $_ -in 'OemPlus', 'Add', 'OemMinus', 'Subtract', 'Enter', 'Spacebar' } {
             $up = $_ -notin 'OemMinus', 'Subtract'
             if ($sel -lt $groups.Count) {

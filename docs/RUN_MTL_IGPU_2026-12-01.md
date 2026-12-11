@@ -2007,3 +2007,12 @@ the title's graphics init, the title's own lent back while it holds its streamin
 3,977 MB (a Series S). 2,048 MB (`134419`): the pool full at 2,048, fps 8.4 -> 5.2, copies not smaller (2,765 MiB);
 the pause's loan held, no failure. 3,000 MB (LARP's figure for cards under 10 GB) not measured yet; what it is for,
 the ~50-minute growth (5.47), needs a long play.
+
+### 5.52 Fewer pedestrians and vehicles (2026-12-11)
+
+VODKA v0.5.0's population hooks (`apps/victory/src/population.rs`, same build's offsets): five density getters
+detoured and scaled, `VICTORY_CROWD` / `VICTORY_TRAFFIC` at the start and `@crowd=` / `@traffic=` live (menu keys P
+and V: 100, 60, 30, 0 %). The save opens on a cutscene away from the city (`212458`): all five placed, the scales
+followed live, no failure; no crowd there to measure. Also looked at: `VICTORY_PATCH_WAITS` (monitorx/mwaitx rewritten
+at their first fault) is already on; `insertq` is emulated each time, ~150-300 a second (~1-3 ms of a second):
+not worth a patch.
