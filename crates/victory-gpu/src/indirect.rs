@@ -98,8 +98,10 @@ impl UavBufferPool {
     fn give(&mut self, buf: ID3D12Resource, cap: u64) -> bool {
         let key = cap.max(512).next_multiple_of(512);
         if key > MAX_KEPT_SCRATCH_BYTES || self.total_bytes.saturating_add(key) > UAV_POOL_MAX_BYTES {
+            POOL_REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return false;
         }
+        POOL_GIVEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some((_, list)) = self.buckets.iter_mut().find(|(k, _)| *k == key) {
             list.push(buf);
         } else {
@@ -120,13 +122,68 @@ fn uav_pool() -> &'static std::sync::Mutex<UavBufferPool> {
     &POOL
 }
 
+static POOL_GIVEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static POOL_REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static POOL_DRAINS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static POOL_TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn alloc_uav_scratch(size: u64) -> Option<ID3D12Resource> {
-    if coalesce_enabled()
-        && let Some(buf) = uav_pool().lock().unwrap_or_else(|e| e.into_inner()).take(size)
-    {
-        return Some(buf);
+    let pooled = if coalesce_enabled() {
+        let mut pool = uav_pool().lock().unwrap_or_else(|e| e.into_inner());
+        let had = pool.total_bytes;
+        pool.take(size).map_or(Err(had), Ok)
+    } else {
+        Err(0)
+    };
+    match pooled {
+        Ok(buf) => {
+            POOL_TAKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some(buf)
+        }
+        Err(pool_bytes) => {
+            let started = std::time::Instant::now();
+            let buf = host()?.uav_buffer(size);
+            note_made(size, started.elapsed(), pool_bytes);
+            buf
+        }
     }
-    host()?.uav_buffer(size)
+}
+
+/// Scratch buffers made new (not from the pool), for the log: how many, of
+/// what sizes, how long `CreateCommittedResource` took, and what the pool held.
+fn note_made(size: u64, took: std::time::Duration, pool_bytes: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    static US: AtomicU64 = AtomicU64::new(0);
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+    static SMALL: AtomicU64 = AtomicU64::new(0);
+    static BIG: AtomicU64 = AtomicU64::new(0);
+    static POOL: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed) + 1;
+    US.fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+    BYTES.fetch_add(size, Ordering::Relaxed);
+    POOL.fetch_add(pool_bytes, Ordering::Relaxed);
+    if size <= 64 << 10 {
+        SMALL.fetch_add(1, Ordering::Relaxed);
+    } else if size > MAX_KEPT_SCRATCH_BYTES {
+        BIG.fetch_add(1, Ordering::Relaxed);
+    }
+    if n % 500 == 0 {
+        let (us, bytes, pool) = (US.swap(0, Ordering::Relaxed), BYTES.swap(0, Ordering::Relaxed), POOL.swap(0, Ordering::Relaxed));
+        tracing::info!(
+            made = 500,
+            ms = us as f64 / 1000.0,
+            avg_kib = bytes / 500 / 1024,
+            up_to_64k = SMALL.swap(0, Ordering::Relaxed),
+            over_kept_cap = BIG.swap(0, Ordering::Relaxed),
+            pool_mib_avg = pool / 500 / (1 << 20),
+            pool_taken = POOL_TAKEN.swap(0, Ordering::Relaxed),
+            pool_given = POOL_GIVEN.swap(0, Ordering::Relaxed),
+            pool_refused = POOL_REFUSED.swap(0, Ordering::Relaxed),
+            pool_drains = POOL_DRAINS.swap(0, Ordering::Relaxed),
+            "indirect scratch buffers made new (not from the pool)"
+        );
+    }
 }
 
 fn return_uav_scratch(buf: ID3D12Resource, cap: u64) {
@@ -136,7 +193,34 @@ fn return_uav_scratch(buf: ID3D12Resource, cap: u64) {
     crate::host::retire(buf);
 }
 
+/// Seconds between drains of the pool when card memory is critical
+/// (`VICTORY_INDIRECT_POOL_DRAIN_S`, default 30; 0: never). On an iGPU
+/// memory reads critical about once a second; each drain gave back at most
+/// the pool's 32 MiB, and the next second's lists made the same ~500 buffers
+/// again at 1-2 ms each (`CreateCommittedResource`): 20-30 ms a frame of
+/// the recording threads (run log 5.45).
+fn drain_spacing() -> Option<std::time::Duration> {
+    static S: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let s = *S.get_or_init(|| {
+        std::env::var("VICTORY_INDIRECT_POOL_DRAIN_S")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(30)
+    });
+    (s > 0).then(|| std::time::Duration::from_secs(s))
+}
+
 pub(crate) fn drain_uav_pool() {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let Some(spacing) = drain_spacing() else { return };
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| t.elapsed() < spacing) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    POOL_DRAINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let drained: Vec<ID3D12Resource> = {
         let mut pool = uav_pool().lock().unwrap_or_else(|e| e.into_inner());
         if pool.total_bytes == 0 {

@@ -1931,3 +1931,14 @@ pictures 30 s apart (`023847`) against the queue of textures waiting for title m
 (300-1,100 waiting): the leaves drawn with the title's smallest mips while their textures stream in
 (alpha-clipped leaves at a few texels are solid blobs). Worse in the boat cutscenes, which change
 place before the queue drains; at 256 px the queue is longer than at 128.
+
+### 5.45 Where the frame goes in play; the indirect scratch pool (2026-12-11)
+
+In play on the boat (`023847`): GPU ~110-120 ms a frame, ~70 % busy, ~50 ms idle behind the title's
+submissions. The dearest pass by far is the water's light (`5dc3b259`, ~39 ms a frame with the whole
+sea on screen); every 2nd frame (live rate 2) gives 9.3 fps against 5.6 but the sea is black on the
+skipped frames (`025041`). Indirect compaction spent 20-80 ms a frame of the recording threads in
+`CreateCommittedResource`: the scratch pool was drained about once a second (card memory critical on
+the iGPU) and ~500 buffers made again every 4.5 s. Drains now at most every 30 s
+(`VICTORY_INDIRECT_POOL_DRAIN_S`): 500 made in ~2 min, split's scratch 20-48 ms -> 0.05 ms; fps the same
+(7.0, 7.0 with the old drains, 6.3-7.4; `031639`, `032326`, `033012`). batch_open still waits ~18 ms.
