@@ -1905,3 +1905,9 @@ size and priority did not change how fast a cutscene's textures arrive.
 Hangs at world entry (2 s after the world shows: `002443`, `013251`) began with Lenovo's performance
 mode, as Linux saw with a higher power limit (5.38). Untested way around: enter the world in the
 balanced mode, then Fn+Q.
+
+### 5.42 Textures up to 256 px by default (2026-12-11)
+
+The trees were blurred at 128 px. 256 px with a 1024 MB allowance (`020416`): 7.3 fps, textures
+peak 944 MB (641 at 128), card peak 7081 of 7600 MB, no failure. 512 px with 1792 MB (`021035`,
+shortened): 6.3 fps, textures 922 MB, no failure. Default now 256 px, 1024 MB.

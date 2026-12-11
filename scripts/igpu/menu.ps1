@@ -60,7 +60,7 @@ $floors = @(0.0, 0.05, 0.1, 0.15, 0.25, 0.35, 0.5, 0.75, 1.0)
 $texSizes = @(128, 256, 512, 1024)
 
 function Default-State {
-    $s = [ordered]@{ groups = [ordered]@{}; ambient = 1.5; floor = 0.15; texmax = 128 }
+    $s = [ordered]@{ groups = [ordered]@{}; ambient = 1.5; floor = 0.15; texmax = 256 }
     foreach ($g in $groups) { $s.groups[$g[0]] = $g[2] }
     $s
 }
