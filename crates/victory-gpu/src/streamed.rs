@@ -52,6 +52,15 @@ fn note_windows(w: Windows) {
     );
 }
 
+/// Whether `[from, to)` lies in the streaming pager's windows (its CPU
+/// window or the GPU one it is bound to).
+pub(crate) fn in_pager(from: usize, to: usize) -> bool {
+    windows().is_some_and(|w| {
+        let inside = |base: usize| from >= base && to <= base + w.size;
+        inside(w.cpu) || inside(w.gpu)
+    })
+}
+
 pub(crate) fn alias(at: usize) -> Option<usize> {
     let w = windows()?;
     let bound = w.bound(at);

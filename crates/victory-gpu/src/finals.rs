@@ -83,6 +83,11 @@ fn end_in(map: &mut BTreeMap<usize, Arc<Final>>, from: usize, to: usize, _why: E
     }
 }
 
+/// Whether a final range of class alive now overlaps `[from, to)`.
+pub(crate) fn alive_over(class: Class, from: usize, to: usize) -> bool {
+    touches(from, to) && overlapping(&finals(), from, to).iter().any(|f| f.class == class)
+}
+
 pub(crate) fn end(from: usize, to: usize, why: Ended) {
     if !touches(from, to) {
         return;

@@ -1862,6 +1862,8 @@ fn note_kept(
 ) {
     // [reason][unsized]: (count, bytes)
     let mut by = [[(0u64, 0u64); 2]; 7];
+    // Of the heap-held: [live streamed chunk, pager window without one, outside]
+    let mut stream = [(0u64, 0u64); 3];
     let mut seen = std::collections::HashSet::new();
     for s in map.values().filter(|s| seen.insert(Arc::as_ptr(s) as usize)) {
         // The map holds each copy once per key it stands under.
@@ -1882,6 +1884,15 @@ fn note_kept(
         } else {
             4
         };
+        if reason == 6 {
+            let (from, to) = (s.start as usize, (s.start + s.len) as usize);
+            let bound = |at: usize| crate::streamed::alias(at).unwrap_or(at);
+            let live = crate::finals::alive_over(crate::finals::Class::Streamed, from, to)
+                || crate::finals::alive_over(crate::finals::Class::Streamed, bound(from), bound(from) + (to - from));
+            let i = if live { 0 } else if crate::streamed::in_pager(from, to) { 1 } else { 2 };
+            stream[i].0 += 1;
+            stream[i].1 += s.len;
+        }
         let k = usize::from(s.unsized_asks.load(Ordering::Relaxed) != 0);
         by[reason][k].0 += 1;
         by[reason][k].1 += s.len;
@@ -1900,6 +1911,9 @@ fn note_kept(
         idle = f(4),
         several_keys = f(5),
         heap_slots = f(6),
+        heap_in_live_chunks = format!("{}/{} MiB", stream[0].0, stream[0].1 >> 20),
+        heap_in_pager_no_chunk = format!("{}/{} MiB", stream[1].0, stream[1].1 >> 20),
+        heap_outside_pager = format!("{}/{} MiB", stream[2].0, stream[2].1 >> 20),
         idle_ms,
         "windows of title memory kept, by what keeps them"
     );

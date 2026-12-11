@@ -1971,3 +1971,13 @@ fell 7.4 -> 7.0; reverted. The longer wait is the title's: ~18k textures wait fo
 the DirectStorage queue stays empty (`queued=0`, workers mostly idle): the title asks per frame, and frames are
 few. `VICTORY_WINDOW_KB=64` (`112122`): windows with a length 741 -> 555 MiB, without one 855 -> 1,008 MiB, all
 copies 2,282 -> 2,265 MiB, card memory the same: no gain; 256 stays.
+
+### 5.49 The heap-held copies are the title's live streamed chunks (2026-12-11)
+
+The 30 s line now splits the heap-held windows by the streaming pager's events (`VICTORY_HOOK_STREAM_FINAL`):
+in the boat scenes (`114533`) 2,115 windows / 1,222 MiB lie in streamed chunks the title still has placed, none
+in pager memory it released, 172 / 97 MiB outside the pager. Nothing there is stale: the copies are a second
+copy of the title's own streaming cache, which grows to its console size. `texture_quality=0,tex_lod_scale_global=2`
+on top of `igpu` (`115206`): copies 2,361 MiB against 2,254, fps 6.1 against 7.5, and a hang (`0x887A0006`,
+70 s into the world, the usual kind): no use. Without a copy the GPU would read the title's page pool itself
+(`inplace.rs`), which needs its section made committed: not done.
