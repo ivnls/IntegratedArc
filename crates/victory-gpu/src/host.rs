@@ -3375,7 +3375,19 @@ fn spare_chunk_cap_for(
     }
 }
 
+/// `VICTORY_SCRATCH_KEEP=1`: scratch chunks stay pooled under VRAM pressure
+/// (an iGPU's "VRAM" is the same memory as its RAM; near its budget every
+/// chunk given back was freed and made again the next frame: ~25 ms a frame
+/// making them in `batch_open` and ~26 ms freeing them in the reaper).
+fn scratch_keep() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SCRATCH_KEEP").is_some_and(|v| v == "1"))
+}
+
 fn spare_chunk_cap() -> u64 {
+    if scratch_keep() {
+        return if crate::residency::critical_commit() { 0 } else { SPARE_MOST };
+    }
     spare_chunk_cap_for(
         crate::residency::critical_commit(),
         crate::residency::pressured(),
@@ -3389,7 +3401,7 @@ fn spare_chunk_cap() -> u64 {
 /// system-RAM chunks retain a working pool to prevent per-frame WDDM
 /// `CreateCommittedResource`/`Release` churn in `ReaperResetUs` and `batch_open`.
 fn trim_spare_chunks() {
-    let evict_vram = crate::residency::vram_pressured() || crate::residency::vram_critical();
+    let evict_vram = !scratch_keep() && (crate::residency::vram_pressured() || crate::residency::vram_critical());
     let cap = spare_chunk_cap();
     let mut dropped = if evict_vram {
         SPARE
@@ -3451,7 +3463,7 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     if chunks.is_empty() {
         return;
     }
-    let evict_vram = crate::residency::vram_pressured() || crate::residency::vram_critical();
+    let evict_vram = !scratch_keep() && (crate::residency::vram_pressured() || crate::residency::vram_critical());
     let cap = spare_chunk_cap();
     let mut freed = Vec::new();
     {

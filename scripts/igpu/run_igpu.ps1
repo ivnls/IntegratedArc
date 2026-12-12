@@ -133,6 +133,9 @@ $settings = [ordered]@{
     # textures stop below 600 MiB left of the card's budget, again from 850 (not 900/1200): with the
     # stream budget the card stays at ~7.1-7.3 GB, and the old margin held textures off for 18 min (5.54)
     STARVE_MB = '600,850'
+    # scratch chunks stay pooled near the memory budget: freed and made again every frame they cost
+    # ~73 ms of batch_open; kept, 0.9 ms, 10.4 -> 10.8 fps, +120 MB at the peak (A/B, 2026-12-12)
+    SCRATCH_KEEP = '1'
     # copies of title memory on several threads, fewer hash passes (5.30)
     WIDE_REFRESH = '1'
     WIDE_MERGE = '1'
