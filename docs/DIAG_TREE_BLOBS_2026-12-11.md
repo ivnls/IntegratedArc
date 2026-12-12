@@ -83,6 +83,20 @@ indirect arguments read back from the card, before and after the layer's compact
 - `tree_quality` / `imposter_quality` (0x5c8 / 0x5d0) are untested offsets in larp's map too;
   the earlier test of them may have written elsewhere.
 
+Later the same afternoon (paused here):
+
+- Argument records of real-foliage draws read back from the card after `CS_PackInstances`
+  (`c1488f48`) are already 0 (rare 1-17 for a tree next to the player); `CS_BatchCullBatchCSMeshlets`
+  (`4fb41636`) does not zero them. The chain: `CS_Tree_BatchCull` u12/u13 -> PackInstances u8 ->
+  BatchCSMeshlets u8 (the draws' arguments).
+- `VICTORY_TREE_LOD_DUMP`: the cull's per-batch records (t105 -> t20[s88], s34 = word 2,
+  distances at s34 + 0x48): most batches all -1, the rest `[634.8,-1,-1,-1]` (732.4 as Series X).
+  Batches with all -1 per 14 sampled: 8.1 at the 3000 MB stream budget, 7.5 with the categories
+  kept (`VICTORY_STREAM_KEEP_CATEGORIES=1`), 5.8 with no budget. Yet with no budget the real
+  draws still carried 0 work: the record's reading may be wrong.
+- `VICTORY_TREE_COUNT`'s read backs of the chain crashed the Intel driver twice
+  (`igd12um64xeh.dll+0x83ac0`): use it briefly.
+
 Next: read the levels' distances the cull is given (`s8..s11`, the record at s34 + 0x48) and
 what `CS_BatchCullMeshlets` keeps of the real trees.
 

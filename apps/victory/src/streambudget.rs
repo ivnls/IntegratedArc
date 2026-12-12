@@ -86,12 +86,16 @@ fn paused(base: usize) -> bool {
 /// Each category's budget lowered in the ratio `asked / own`; what they
 /// were and are, in MB.
 fn lower_categories(base: usize, asked: u64, own: u64) -> (Vec<u64>, Vec<u64>) {
+    // `VICTORY_STREAM_KEEP_CATEGORIES=1`: the categories keep the title's own
+    // budgets, only the pool's is lowered (lowered in the same ratio, the
+    // trees' models found no room and drew as stand-ins a few metres away).
+    let keep = std::env::var("VICTORY_STREAM_KEEP_CATEGORIES").is_ok_and(|v| v.trim() == "1");
     let mut was = Vec::with_capacity(CATEGORY_COUNT);
     let mut now = Vec::with_capacity(CATEGORY_COUNT);
     for i in 0..CATEGORY_COUNT {
         let at = base + CATEGORIES + i * 8;
         let c = read(at);
-        let lowered = ((u128::from(c) * u128::from(asked) / u128::from(own)) as u64) & !(K64 - 1);
+        let lowered = if keep { c } else { ((u128::from(c) * u128::from(asked) / u128::from(own)) as u64) & !(K64 - 1) };
         write(at, lowered);
         was.push(c >> 20);
         now.push(lowered >> 20);

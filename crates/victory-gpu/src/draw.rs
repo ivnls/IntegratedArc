@@ -2133,6 +2133,75 @@ impl State {
         if !compute && tree_count_on() {
             tree_count(p.stages.iter().map(|s| s.shader.family).max().unwrap_or(0));
         }
+        if compute && tree_count_on() {
+            const WRITERS: [&str; 12] = [
+                "55679a0547649d0b", // CS_Tree_BatchCull
+                "89d08e561897d4e5", // CS_Tree_BatchCull_ImposterOnly
+                "3b471c122be79b3e", // CS_BatchCullMeshlets
+                "fc5e66f8f873d3bb", // CS_BatchCullMeshlets_Prev
+                "4fb416369fc50b6e", // CS_BatchCullBatchCSMeshlets
+                "9f017d9011377efa", // CS_BatchCullPreSkinnedMeshlets
+                "9146291b38ea9ce1", // CS_BatchCullInitArgs
+                "24317e785c8688e3", // CS_InitBatchCullDispatchArgs
+                "c1488f485ad606fb", // CS_PackInstances
+                "b83629b90cd2b7bc", // CS_AllocBatchCSCullOutput
+                "91b10a73e48b2192", // CS_ClearCulledMeshletOffsets
+                "1f32b2302bce7ce4", // CS_InitTotalCulledMeshlets
+            ];
+            // What the last of the chain's passes wrote, read back now that its dispatch is
+            // recorded; then what this one will write, for the next bind.
+            tree_chain_flush(list);
+            if let Some(stage) = p.stages.iter().find(|s| {
+                matches!(s.shader.hash.as_str(), "55679a0547649d0b" | "c1488f485ad606fb" | "4fb416369fc50b6e")
+            }) {
+                let roots = self.roots_ref(true);
+                let mut views = Vec::new();
+                for u in stage.translated().used.iter().filter(|u| u.kind == ResourceType::Uav && u.root == RootType::Table) {
+                    let wanted = match stage.shader.hash.as_str() {
+                        "55679a0547649d0b" => matches!(u.lower_bound, 11 | 13),
+                        _ => u.lower_bound == 8,
+                    };
+                    if wanted
+                        && let Some(&Root::Table(t)) = roots.get(usize::from(u.slot))
+                        && let Some(v) = crate::descriptor::view(t + u64::from(u.table_offset_dwords) * 4)
+                        && let Some((shadow, a, l)) = crate::descriptor::host::buffer_copy(&v)
+                    {
+                        views.push((format!("{}:u{}", &stage.shader.hash[..8], u.lower_bound), shadow, a, l.min(0x10000)));
+                    }
+                }
+                *TREE_CHAIN.lock().unwrap_or_else(|e| e.into_inner()) = views;
+            }
+            if let Some(stage) = p.stages.iter().find(|s| WRITERS.contains(&s.shader.hash.as_str())) {
+                static LOGGED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+                let roots = self.roots_ref(true);
+                let mut ranges = Vec::new();
+                for u in stage.translated().used.iter().filter(|u| u.kind == ResourceType::Uav && u.root == RootType::Table) {
+                    if let Some(&Root::Table(t)) = roots.get(usize::from(u.slot))
+                        && let Some(v) = crate::descriptor::view(t + u64::from(u.table_offset_dwords) * 4)
+                        && let Some((_, a, l)) = crate::descriptor::host::buffer_copy(&v)
+                    {
+                        ranges.push(format!("u{}:{a:#x}+{l:#x}", u.lower_bound));
+                    }
+                }
+                let line = format!("{} {}", stage.shader.hash, ranges.join(" "));
+                let mut logged = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
+                let set = logged.get_or_insert_with(Default::default);
+                if set.len() < 200 && set.insert(line.clone()) {
+                    tracing::info!("tree writer: {line}");
+                }
+            }
+        }
+        if compute && tree_lod_dump_on() && p.stages.iter().any(|s| s.shader.hash == "55679a0547649d0b") {
+            let roots = self.roots_ref(true);
+            if let (Some(&Root::Table(t4)), Some(&Root::Table(t5))) = (roots.first(), roots.get(1))
+                && let Some(v20) = crate::descriptor::view(t4 + 688 * 4)
+                && let Some((_, a20, l20)) = crate::descriptor::host::buffer_copy(&v20)
+                && let Some(v105) = crate::descriptor::view(t5)
+                && let Some((_, a105, l105)) = crate::descriptor::host::buffer_copy(&v105)
+            {
+                tree_lod_dump(a20, l20, a105, l105);
+            }
+        }
         if STANDIN.get() && standin_atlas_on() {
             static BOUND: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
             let key: String = p.stages.iter().map(|s| s.shader.hash.as_str()).collect::<Vec<_>>().join(",");
@@ -6075,6 +6144,142 @@ fn standin_cbv_atlas(list: &HostList, register: u32, address: u64, size: u64) {
     }
 }
 
+/// The buffers the trees' chain (cull, pack, meshlet cull) writes, pending a read
+/// back after the dispatch ([`tree_chain_flush`]).
+type ChainView = (String, std::sync::Arc<crate::shadow::Shadow>, u64, u64);
+static TREE_CHAIN: std::sync::Mutex<Vec<ChainView>> = std::sync::Mutex::new(Vec::new());
+/// Read backs in flight: label and bytes (0xFF until the list ran).
+static TREE_CHAIN_BACKS: std::sync::Mutex<Vec<(String, u64, Box<[u8]>)>> = std::sync::Mutex::new(Vec::new());
+/// Title addresses of real foliage draws' argument records (`tree_indirect`).
+static REAL_ARGS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
+/// One in 8 times: copies what the chain's last pass wrote to read-back memory,
+/// and logs what earlier copies hold: for the cull's totals and counts, their
+/// non-zero dwords; for the argument buffers, the records (12 bytes, mesh
+/// groups) with work.
+fn tree_chain_flush(list: &HostList) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    let pending = std::mem::take(&mut *TREE_CHAIN.lock().unwrap_or_else(|e| e.into_inner()));
+    static N: AtomicU64 = AtomicU64::new(0);
+    if !pending.is_empty() && N.fetch_add(1, Relaxed) % 8 == 0 {
+        let Some(host) = crate::host::host() else { return };
+        list.end_render_pass();
+        for (label, shadow, address, len) in pending {
+            let Some(back) = host.read_back_buffer(len) else { continue };
+            list.buffer_state(&shadow.buffer, crate::host::BUFFER_READ);
+            list.flush_buffer_barriers();
+            let mut dst = vec![0xFFu8; len as usize].into_boxed_slice();
+            let at = dst.as_mut_ptr();
+            // SAFETY: an open list outside a render pass, the copy in a read state;
+            // the read-back buffer lives until the list is reset, `dst` in TREE_CHAIN_BACKS.
+            unsafe { list.list.CopyBufferRegion(&back, 0, &shadow.buffer, shadow.offset(address), len) };
+            list.defer_read_back(back, at, [len as usize, 1, len as usize]);
+            let mut backs = TREE_CHAIN_BACKS.lock().unwrap_or_else(|e| e.into_inner());
+            if backs.len() < 64 {
+                backs.push((label, address, dst));
+            }
+        }
+    }
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let last = LAST.load(Relaxed);
+    if last != 0 && now.saturating_sub(last) < 5000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let mut backs = TREE_CHAIN_BACKS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut lines = Vec::new();
+    let mut kept = Vec::new();
+    let real = REAL_ARGS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for (label, base, data) in backs.drain(..) {
+        let d = |i: usize| u32::from_le_bytes([data[i * 4], data[i * 4 + 1], data[i * 4 + 2], data[i * 4 + 3]]);
+        let n = data.len() / 4;
+        if n >= 2 && d(0) == u32::MAX && d(1) == u32::MAX && d(n - 1) == u32::MAX {
+            kept.push((label, base, data));
+            continue;
+        }
+        if label.ends_with(":u8") {
+            let recs = data.len() / 12;
+            let with = (0..recs).filter(|&r| d(r * 3) > 0 && d(r * 3) != u32::MAX).count();
+            let groups: u64 = (0..recs).map(|r| u64::from(d(r * 3)).min(1 << 20)).sum();
+            let at: Vec<String> = real
+                .iter()
+                .filter(|&&a| a >= base && a + 12 <= base + data.len() as u64)
+                .map(|&a| { let i = ((a - base) / 4) as usize; format!("+{:#x}=[{},{},{}]", a - base, d(i), d(i + 1), d(i + 2)) })
+                .collect();
+            lines.push(format!("{label} records={recs} with_groups={with} groups={groups} real_trees: {}", at.join(" ")));
+        } else {
+            let nz: Vec<String> = (0..n).filter(|&i| d(i) != 0).take(12).map(|i| format!("[{i}]={}", d(i))).collect();
+            let count = (0..n).filter(|&i| d(i) != 0).count();
+            lines.push(format!("{label} nonzero={count}/{n} {}", nz.join(",")));
+        }
+    }
+    *backs = kept;
+    if !lines.is_empty() {
+        tracing::info!("tree chain: {}", lines.join(" | "));
+    }
+}
+
+fn tree_lod_dump_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TREE_LOD_DUMP").is_some())
+}
+
+/// `VICTORY_TREE_LOD_DUMP`: the records `CS_Tree_BatchCull` takes its levels'
+/// distances from (`t20`, a raw buffer: fade ranges at +0x30, flags at +0x3c,
+/// distances at +0x48 of a record), every 10 s: the most frequent groups of four
+/// distances found (ascending, or -1 past the last level), with the fades.
+fn tree_lod_dump(a20: u64, l20: u64, a105: u64, l105: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let last = LAST.load(Relaxed);
+    if last != 0 && now.saturating_sub(last) < 10_000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let read = |at: u64, n: usize| -> Option<Vec<u8>> {
+        let mut b = vec![0u8; n];
+        crate::host::read_into(at as *const u8, &mut b).then_some(b)
+    };
+    let u = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let f = |b: &[u8], o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let groups = (l105 / 4).min(4096) as usize;
+    let Some(list) = read(a105, groups * 4) else {
+        tracing::info!("tree levels: t105 not readable");
+        return;
+    };
+    let mut batches: Vec<u32> = (0..groups).map(|g| u(&list, g * 4)).filter(|&o| u64::from(o) + 64 <= l20).collect();
+    batches.sort_unstable();
+    batches.dedup();
+    let mut lines = Vec::new();
+    let mut camera = None;
+    for &s88 in batches.iter().take(40) {
+        let Some(rec) = read(a20 + u64::from(s88), 64) else { continue };
+        let (s32, s34) = (u(&rec, 0), u(&rec, 8));
+        let count = u(&rec, 60);
+        if camera.is_none() && u64::from(s32) + 0x378 <= l20
+            && let Some(c) = read(a20 + u64::from(s32) + 0x368, 12)
+        {
+            camera = Some([f(&c, 0), f(&c, 4), f(&c, 8)]);
+        }
+        if u64::from(s34) + 0x58 > l20 {
+            continue;
+        }
+        let Some(a) = read(a20 + u64::from(s34) + 0x30, 0x28) else { continue };
+        lines.push(format!(
+            "batch@{s88:#x} arch@{s34:#x} n={count} fade=[{:.1},{:.1},{:.1},{:.1}] flags={:#x} d=[{:.1},{:.1},{:.1},{:.1}]",
+            f(&a, 0), f(&a, 4), f(&a, 8), f(&a, 12), u(&a, 0x14), f(&a, 0x18), f(&a, 0x1c), f(&a, 0x20), f(&a, 0x24)
+        ));
+    }
+    lines.dedup();
+    tracing::info!(
+        groups,
+        batches = batches.len(),
+        camera = ?camera,
+        "tree levels: {}",
+        lines.iter().take(14).cloned().collect::<Vec<_>>().join(" | ")
+    );
+}
+
 /// `VICTORY_TREE_COUNT`: graphics binds by tree family (`Shader::family`),
 /// logged every 5 s, to tell whether the title asks for real trees at all.
 pub(crate) fn tree_count_on() -> bool {
@@ -6089,6 +6294,24 @@ pub(crate) fn tree_count_on() -> bool {
 static TREE_INDIRECT: std::sync::Mutex<[[u64; 4]; 4]> = std::sync::Mutex::new([[0; 4]; 4]);
 
 fn tree_indirect(family: u8, kind: u32, arguments: u64, stride: u32, max: u32, count: Option<u64>) {
+    if family == 3 && kind == 10 {
+        let mut r = REAL_ARGS.lock().unwrap_or_else(|e| e.into_inner());
+        if !r.contains(&arguments) {
+            if r.len() >= 64 {
+                r.remove(0);
+            }
+            r.push(arguments);
+        }
+    }
+    {
+        static ADDRS: std::sync::Mutex<Option<std::collections::HashSet<(u8, u64)>>> = std::sync::Mutex::new(None);
+        let mut a = ADDRS.lock().unwrap_or_else(|e| e.into_inner());
+        let set = a.get_or_insert_with(Default::default);
+        // (the argument records by 64 KiB block, a few per family)
+        if set.iter().filter(|e| e.0 == family).count() < 12 && set.insert((family, arguments >> 16)) {
+            tracing::info!(family, kind, stride, max, counted = count.is_some(), "tree args at {arguments:#x}");
+        }
+    }
     let records = if let Some(at) = count {
         let mut c = [0u8; 4];
         if !crate::host::read_into(at as *const u8, &mut c) {
