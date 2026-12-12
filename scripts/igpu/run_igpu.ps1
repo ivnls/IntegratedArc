@@ -20,7 +20,9 @@ param(
     [int]$TextureMax = 128,
     [int]$CeilingMB = 4608,
     # Textures the title fills, on an iGPU, past the ceiling (residency::igpu_texture_allowance).
-    [int]$TextureMB = 640,
+    # 1200: the far trees' stand-in atlases kept larger filled 640 and ~20,000 textures waited
+    # (houses black, trees neon); at 1200 the queue drained, card 6.0 of 7.6 GB (DIAG_TREE_BLOBS).
+    [int]$TextureMB = 1200,
     # The title's output (its own settings block, apps/victory/src/hooks.rs; one of
     # 3840x2160 2560x1440 1920x1080 1664x936 1280x720). The window is 1280x720.
     [string]$Output = '1280x720',
@@ -30,6 +32,9 @@ param(
     [string]$GameSettings = 'igpu',
     # How far and how small objects are still drawn: normal, medio or potato (JustCity's values).
     [ValidateSet('normal', 'medio', 'potato')][string]$Detail = 'normal',
+    # More of the title's settings, key=value,..., added after -GameSettings' ones
+    # (e.g. 'tree_quality=2,imposter_quality=2': the title runs trees at 0).
+    [string]$MoreSettings = '',
     # Scripted keys for unattended runs (VICTORY_KEYS: seconds:key,...).
     [string]$Keys = '',
     # Extra layer variables, NAME=value;NAME=value (without the VICTORY_ prefix).
@@ -69,7 +74,9 @@ if ($GameSettings -eq 'igpu') {
     $GameSettings = 'hair_gpu_memory_budget=0,vehicle_hd_count=0,texture_streaming_quality=0,' +
         'ped_max_texture_quality=0,ped_prop_max_texture_quality=0,vehicle_max_texture_quality=0,weapon_max_texture_quality=0,' +
         'volumetrics_quality=0,volumetrics_lighting_quality=0,reflection_quality=0,mirror_quality=0,particle_quality=0,' +
-        'water_reflection_res_x=256,water_reflection_res_y=128,decoration_resolution_shift=2,grass_lod=0.5,motion_blur=off'
+        'water_reflection_res_x=256,water_reflection_res_y=128,decoration_resolution_shift=2,grass_lod=0.5,motion_blur=off,' +
+        # far tiers' textures at their full level (the title's 2/4/8/16/32 left the trees' stand-in atlases at 1/8 size)
+        'tex_lod_scale_lod=1,tex_lod_scale_slod1=1,tex_lod_scale_slod2=1,tex_lod_scale_slod3=1,tex_lod_scale_slod4=1'
 } elseif ($GameSettings -eq 'igpu-fast') {
     # 'igpu' and less of what costs card time (the title's Series S values in run log 5.25).
     $GameSettings = 'hair_gpu_memory_budget=0,vehicle_hd_count=0,texture_streaming_quality=0,' +
@@ -83,6 +90,7 @@ if ($GameSettings -eq 'igpu') {
 } elseif ($GameSettings -eq 'none') { $GameSettings = '' }
 $far = @{ medio = 'lod_scale=0.5,small_cull_threshold=2,vehicle_lod_bias=0.5'; potato = 'lod_scale=0.2,small_cull_threshold=3.5,vehicle_lod_bias=1.5' }[$Detail]
 if ($far) { $GameSettings = (@($GameSettings, $far) | Where-Object { $_ }) -join ',' }
+if ($MoreSettings) { $GameSettings = (@($GameSettings, $MoreSettings) | Where-Object { $_ }) -join ',' }
 "output $Output, render scale $RenderScale; game settings: $(if ($GameSettings) { $GameSettings } else { 'the title''s' })"
 
 if ($FreshSave) {

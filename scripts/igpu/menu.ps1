@@ -1,4 +1,4 @@
-﻿# A console menu that changes the running game: switches groups of passes off
+# A console menu that changes the running game: switches groups of passes off
 # (or to every 2nd / 4th frame), and the indirect-light level and largest
 # texture size, by writing the file the layer re-reads twice a second
 # (VICTORY_SKIP_FILE; pipeline.rs `live_read`). A stand-in for victory-rx580's
@@ -48,6 +48,9 @@ $groups = @(
     @('probes',     'Sondas de luz (escurece!)',         1),
     @('probegather','Coleta das sondas (escurece!)',     1),
     @('hzb',        'Oclusao por HZB (culling)',         1),
+    @('octa',       'Arvores a media distancia (octa)',  1),
+    @('treecull',   'Culling das arvores (com malha)',   1),
+    @('treeimp',    'Culling das arvores (so impostor)', 1),
     @('octaslod',   'Arvores de longe (impostores octa)', 1),
     @('hzbcpu',     'HZB na CPU',                        1),
     @('cullprev',   'Culling do frame anterior',         1),

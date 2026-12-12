@@ -1,0 +1,2 @@
+# treeimp: trees' impostor-only batch culling (InstanceCulling:CS_Tree_BatchCull_ImposterOnly)
+89d08e561897d4e5

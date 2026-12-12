@@ -1,0 +1,27 @@
+# octa: the mid-distance trees' octahedral stand-ins (VS_Octa*, PS_Octa*, not the SLOD ones)
+0ab4bb8fa081cbb1
+15a9fb25edffaa51
+1a4df12cb8970ea6
+1e23ecec7be95705
+2c4d89e197c8d862
+3527a1cb1ad403c3
+3dd324679c102356
+3e7798eea89d629b
+414e3e0e24e69883
+4357362076b955db
+4a399c417a239bc8
+4e35b816f2f91d68
+5d627391703fcb4c
+6177c7e549659db2
+6298b7be286f8d88
+659fe9cae59dbd88
+7115e46a79c78f98
+85ad487bbb432c90
+9f6cb640bd034080
+af0a1f18b87d1db0
+afbd83c8d3eb99c3
+b3ba0ef9ee352720
+c7e1d6e5307bc44f
+e0caf49e6938aac8
+e22e4a57524ad04f
+ec6e4c363cf9ef2b

@@ -61,6 +61,13 @@ pub(crate) struct Shader {
     /// The first 8 bytes of its BLAKE3, as logged.
     pub(crate) hash: String,
     pub(crate) container: Vec<u8>,
+    /// One of the far trees' octahedral stand-ins (`OctaSLOD` in its name):
+    /// the textures its draws read keep a larger size (`resource::want_full`).
+    pub(crate) standin: bool,
+    /// Tree family by name, for `VICTORY_TREE_COUNT`: 1 octahedral stand-in,
+    /// 2 foliage stand-in (`PropFoliageDeferredImposter`, `ImposterNoDiscard`),
+    /// 3 real foliage (`PropFoliage`), 0 none.
+    pub(crate) family: u8,
     #[cfg(windows)]
     pub(crate) ambient: Option<crate::ambient::Role>,
     #[cfg(windows)]
@@ -141,6 +148,23 @@ impl Shader {
             stage,
             hash: blake3::hash(bytes).to_hex()[..16].to_owned(),
             container: bytes.to_vec(),
+            // Every octahedral stand-in, the mid-distance ones (`PS_Octa*`,
+            // `VS_Octa*`) as well as the far `MS_VS_OctaSLOD*` / `PS_OctaSLOD*`.
+            standin: stage != "compute" && bytes.windows(5).any(|w| w == b"_Octa"),
+            family: {
+                let has = |n: &[u8]| bytes.windows(n.len()).any(|w| w == n);
+                if stage == "compute" {
+                    0
+                } else if has(b"_Octa") {
+                    1
+                } else if has(b"FoliageDeferredImposter") || has(b"ImposterNoDiscard") {
+                    2
+                } else if has(b"PropFoliage") {
+                    3
+                } else {
+                    0
+                }
+            },
             #[cfg(windows)]
             ambient: (stage == "compute")
                 .then(|| crate::ambient::role(bytes))
@@ -447,6 +471,12 @@ pub(crate) fn note_trace_drop(
     reason: &str,
     bound_targets: impl FnOnce() -> Option<String>,
 ) {
+    if !this.is_null() && crate::draw::tree_count_on() {
+        let family = pipeline(this).shaders.iter().map(|s| s.family).max().unwrap_or(0);
+        if family != 0 {
+            crate::draw::tree_drop(family, reason);
+        }
+    }
     if !this.is_null()
         && let Some(t) = pipeline(this).host.trace_entry()
     {

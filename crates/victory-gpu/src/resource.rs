@@ -2025,7 +2025,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             depth_drop_stencil_mode(),
             r.host.stencil_used.load(Acquire),
         );
-        let base = drop_mips_base(&r.desc);
+        let base = if wants_full(this) { drop_mips_base_full(&r.desc) } else { drop_mips_base(&r.desc) };
         let clear = r
             .host
             .clear
@@ -2131,6 +2131,124 @@ fn hosted(this: This, make: bool) -> Option<Made> {
     made.clone()
 }
 
+
+/// Title textures the far trees' octahedral stand-ins read (`draw.rs`
+/// `STANDIN`): kept up to `VICTORY_STANDIN_TEX_MAX` px (1024 unless set) on
+/// their largest side, not the cap every other texture takes. A stand-in's
+/// texture is a grid of views of the tree; at 128 px each view kept a few
+/// texels, and the trees at that distance were olive blobs (run log 5.55).
+#[cfg(windows)]
+static FULL: std::sync::Mutex<Option<std::collections::HashSet<usize>>> = std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+fn standin_max_dim() -> u64 {
+    static MAX: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        std::env::var("VICTORY_STANDIN_TEX_MAX")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&v| v >= 128)
+            .unwrap_or(1024)
+    })
+}
+
+#[cfg(windows)]
+fn wants_full(this: This) -> bool {
+    FULL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|set| set.contains(&(this as usize)))
+}
+
+/// For diagnostics (`VICTORY_STANDIN_ATLAS`): the title's description of
+/// texture `this` and its host copy, if any: size, levels, format, the first
+/// title level the copy holds and its bytes.
+#[cfg(windows)]
+pub(crate) fn describe_texture(this: This) -> Option<String> {
+    let (_, d) = texture_memory(this)?;
+    let copy = made_copy(this).map_or_else(
+        || format!("no copy yet (planned {} KiB)", planned_copy_bytes(this).unwrap_or(0) >> 10),
+        |c| format!("copy from title level {} ({} KiB)", c.base, c.resident_bytes() >> 10),
+    );
+    Some(format!(
+        "{}x{} levels={} format={} full={} KiB; {copy}",
+        d.width,
+        d.height,
+        d.mip_levels,
+        d.format,
+        texture_layout(&d).and_then(|t| t.planes.first().map(|p| p.layout.size)).unwrap_or(0) >> 10
+    ))
+}
+
+/// Bytes a host copy of `this` not made yet will hold: the title's layout
+/// without the top mips the copy drops (`drop_mips_base`, or the larger cap
+/// a stand-in's texture keeps), each dropped level a quarter of the rest.
+/// The texture queue counts a texture's bytes before its copy exists; at the
+/// title's full size a 2048 px texture made at 128 px counted ~250x its
+/// copy, and under the iGPU's starved 16 MB a frame 30,000 waited for
+/// minutes (trees kept their smallest levels: run log 5.56).
+#[cfg(windows)]
+pub(crate) fn planned_copy_bytes(this: This) -> Option<u64> {
+    let (_, desc) = texture_memory(this)?;
+    let full = texture_layout(&desc)?.planes.first()?.layout.size;
+    let base = if wants_full(this) { drop_mips_base_full(&desc) } else { drop_mips_base(&desc) };
+    Some((full >> (2 * base).min(62)).max(1))
+}
+
+/// The base mip of a stand-in's texture: the larger cap.
+#[cfg(windows)]
+fn drop_mips_base_full(desc: &ResourceDesc) -> u32 {
+    drop_mips_base_with_max_dim(desc, drop_mips_setting(), standin_max_dim().max(drop_mips_max_dim()))
+}
+
+/// A stand-in's draw reads `this`: from now on its host copy keeps the larger
+/// size. A copy already made smaller is let go (as `mark_stencil_used` does),
+/// and the next use makes and uploads it again at that size.
+#[cfg(windows)]
+pub(crate) fn want_full(this: This) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static MARKED: AtomicU64 = AtomicU64::new(0);
+    static REMADE: AtomicU64 = AtomicU64::new(0);
+    if this.is_null() {
+        return;
+    }
+    {
+        let mut full = FULL.lock().unwrap_or_else(|e| e.into_inner());
+        if !full.get_or_insert_with(Default::default).insert(this as usize) {
+            return;
+        }
+    }
+    let r = resource(this);
+    if r.desc.dimension == BUFFER || !fills(&r.desc) {
+        return;
+    }
+    let wanted = drop_mips_base_full(&r.desc);
+    let old = {
+        let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+        if made.as_ref().is_some_and(|(host, _)| host.base > wanted && host.tiled.is_none()) {
+            crate::texture::unstage(this);
+            made.take()
+        } else {
+            None
+        }
+    };
+    let marked = MARKED.fetch_add(1, Relaxed) + 1;
+    if let Some((host, twin)) = old {
+        REMADE.fetch_add(1, Relaxed);
+        crate::host::retire(host);
+        if let Some(twin) = twin {
+            crate::host::retire(twin);
+        }
+    }
+    if marked <= 8 || marked.is_power_of_two() {
+        tracing::info!(
+            marked,
+            remade = REMADE.load(Relaxed),
+            width = r.desc.width,
+            height = r.desc.height,
+            format = r.desc.format,
+            mips = r.desc.mip_levels,
+            "far trees' stand-in textures kept larger (VICTORY_STANDIN_TEX_MAX)"
+        );
+    }
+}
 /// The host copy of title texture `this` if it is already made, without creating it.
 #[cfg(windows)]
 pub(crate) fn made_copy(this: This) -> Option<std::sync::Arc<HostTexture>> {

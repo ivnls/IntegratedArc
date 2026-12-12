@@ -613,7 +613,11 @@ impl HostPipeline {
                     ComparisonFunc: D3D12_COMPARISON_FUNC(s.comparison as i32),
                     BorderColor: D3D12_STATIC_BORDER_COLOR(s.border as i32),
                     MinLOD: s.min_lod,
-                    MaxLOD: s.max_lod,
+                    MaxLOD: if impostor_mip0(s.filter, s.address, s.max_lod) {
+                        s.min_lod
+                    } else {
+                        s.max_lod
+                    },
                     ShaderRegister: n as u32,
                     RegisterSpace: SAMPLER_SPACE,
                     ShaderVisibility: visibility,
@@ -1372,6 +1376,18 @@ fn code_bytes(code: &D3D12_SHADER_BYTECODE) -> Vec<u8> {
     }
     // SAFETY: a translation's own bytes, alive while its shader is.
     unsafe { std::slice::from_raw_parts(code.pShaderBytecode.cast::<u8>(), code.BytecodeLength) }.to_vec()
+}
+
+/// Diagnostic (`VICTORY_IMPOSTOR_MIP0`): the tree impostors' immediate sampler
+/// (console words 0x1b6 / 0x00c00000 / 0x14500000: bilinear, point mip, clamp
+/// to border, LOD 0-12) limited to its base level, to tell whether their
+/// blotches come from the atlases' smaller mips. Other samplers as they are.
+fn impostor_mip0(filter: u32, address: [u32; 3], max_lod: f32) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_IMPOSTOR_MIP0").is_some())
+        && filter == 0x14
+        && address == [4, 4, 4]
+        && max_lod == 12.0
 }
 
 /// Root descriptor volatility flags: root CBVs and our read-only metadata SRVs

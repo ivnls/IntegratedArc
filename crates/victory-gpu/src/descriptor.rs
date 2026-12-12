@@ -172,6 +172,27 @@ fn shader_heap_snapshot() -> Vec<(u64, std::sync::Arc<HeapBacking>)> {
         .iter().map(|heap| (heap.end, heap.backing.clone())).collect()
 }
 
+/// For diagnostics: the view at bindless `index` of each shader-visible view
+/// heap (the title's shaders read `heap + index * 32`), largest heap first.
+#[cfg(windows)]
+pub(crate) fn bindless_views(index: u32) -> Vec<View> {
+    let mut heaps: Vec<_> = shader_heap_snapshot().into_iter().filter(|(_, b)| !b.samplers()).collect();
+    heaps.sort_by_key(|(_, b)| std::cmp::Reverse(b.desc.count));
+    heaps.iter().filter_map(|(_, b)| b.handle(index).and_then(view)).collect()
+}
+
+/// The largest shader-visible view heap and the address of its descriptor
+/// `index` (a bindless slot), if it has one.
+#[cfg(windows)]
+pub(crate) fn bindless_slot(index: u32) -> Option<(std::sync::Arc<HeapBacking>, u64)> {
+    let (_, backing) = shader_heap_snapshot()
+        .into_iter()
+        .filter(|(_, b)| !b.samplers())
+        .max_by_key(|(_, b)| b.desc.count)?;
+    let handle = backing.handle(index)?;
+    Some((backing, handle))
+}
+
 /// Makes the host descriptor for what the title wrote at `handle`, if it
 /// is in a shader-visible heap. Keeps `SHADER_HEAPS` read-locked so `Heap::drop`
 /// cannot free the heap concurrently.

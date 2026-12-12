@@ -2127,6 +2127,20 @@ impl State {
         // host heaps, root signatures, and PSO: `texture::alias` may run its
         // `CS_AliasRead` compute pass, which binds its own heap, compute root
         // signature, and PSO on `list`.
+        // A draw of the far trees' stand-ins: the textures it reads keep a
+        // larger size (`readable_resolved_in`, `resource::want_full`).
+        STANDIN.set(!compute && p.stages.iter().any(|s| s.shader.standin));
+        if !compute && tree_count_on() {
+            tree_count(p.stages.iter().map(|s| s.shader.family).max().unwrap_or(0));
+        }
+        if STANDIN.get() && standin_atlas_on() {
+            static BOUND: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+            let key: String = p.stages.iter().map(|s| s.shader.hash.as_str()).collect::<Vec<_>>().join(",");
+            let mut bound = BOUND.lock().unwrap_or_else(|e| e.into_inner());
+            if bound.get_or_insert_with(Default::default).insert(key.clone()) {
+                tracing::info!(shaders = %key, "stand-in pipeline bound");
+            }
+        }
         let _ = crate::texture::take_compute_used();
         self.read_barriers.clear();
         self.copy_batch_dirty = false;
@@ -2138,6 +2152,20 @@ impl State {
         for (stage_idx, stage) in p.stages.iter().enumerate() {
             let t = stage.translated();
             STORES.set(t.stores);
+            if STANDIN.get() {
+                // The mid-distance stand-ins' atlas indices (`b25`), marked to
+                // keep the larger size; logged with `VICTORY_STANDIN_ATLAS`.
+                for u in t.used.iter().filter(|u| {
+                    u.root == RootType::Table && u.kind == ResourceType::Cbv && u.lower_bound == 25
+                }) {
+                    if let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot))
+                        && let Some(View::Constant(address, size)) =
+                            crate::descriptor::view(table + u64::from(u.table_offset_dwords) * 4)
+                    {
+                        standin_cbv_atlas(list, u.lower_bound, address, u64::from(size));
+                    }
+                }
+            }
             let start = stages_made.len();
             self.tables_into(
                 list,
@@ -3360,11 +3388,8 @@ impl State {
             let reserve = crate::resource::made_copy(resource)
                 .map(|c| c.resident_bytes())
                 .filter(|&b| b > 0)
-                .or_else(|| {
-                    crate::resource::texture_memory(resource)
-                        .and_then(|(_, desc)| crate::resource::texture_layout(&desc))
-                        .map(|texture| texture.planes[0].layout.size)
-                })
+                // Not made yet: the size it will be made at, not the title's.
+                .or_else(|| crate::resource::planned_copy_bytes(resource))
                 .unwrap_or(0);
             lap(10, &mut mark);
             if Self::texture_upload_time_exceeded(
@@ -3434,7 +3459,10 @@ impl State {
                 let _ = crate::residency::take_pool_block_deferred();
                 crate::texture::SPECULATIVE.with(|s| s.set(true));
                 let t0 = std::time::Instant::now();
+                // Not a stand-in draw's read, whatever draw this pass runs in.
+                let standin = STANDIN.replace(false);
                 readable_resolved(list, sampled.kind, placed.as_ref(), &raw_view);
+                STANDIN.set(standin);
                 upload_phase(2, t0);
                 crate::texture::SPECULATIVE.with(|s| s.set(false));
                 // A deferred or OOM-refused staging allocation leaves this slot due
@@ -4203,6 +4231,56 @@ impl State {
         let raw = crate::descriptor::view(handle);
         if let Some(view) = &raw {
             readable_in(list, u.kind, view, Some(barriers));
+        }
+        // Diagnostic (`VICTORY_STANDIN_ATLAS`): the far trees' stand-ins pick
+        // their atlases per pixel by index (`t258`, a buffer of heap slots the
+        // shader multiplies by 32): each slot's texture as the title made it
+        // and as the host holds it, once.
+        // The mid-distance ones (`PS_Octa*`) bind theirs through the table
+        // (`t254`): every texture a stand-in's table names, once each.
+        if u.kind == ResourceType::Srv && STANDIN.get() && standin_atlas_on()
+            && let Some(View::Shader(res, d)) = &raw
+            && crate::resource::texture_memory(*res as This).is_some()
+        {
+            static SEEN: std::sync::Mutex<Option<std::collections::HashSet<(u32, usize)>>> = std::sync::Mutex::new(None);
+            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            let set = seen.get_or_insert_with(Default::default);
+            if set.len() < 300 && set.insert((u.lower_bound, *res)) {
+                tracing::info!(
+                    register = u.lower_bound,
+                    first_viewed_level = d.map_or(0, |d| crate::resource::first_mip(&d)),
+                    texture = %crate::resource::describe_texture(*res as This).unwrap_or_default(),
+                    "stand-in table texture"
+                );
+            }
+        }
+        if u.kind == ResourceType::Srv && u.lower_bound == 258 && STANDIN.get() && standin_atlas_on() {
+            if let Some(view) = &raw
+                && let Some((_, address, len)) = crate::descriptor::host::buffer_copy(view)
+            {
+                static LOGGED: std::sync::Mutex<Option<std::collections::HashSet<u32>>> = std::sync::Mutex::new(None);
+                let mut buf = vec![0u8; len.min(4096) as usize];
+                if crate::host::read_into(address as *const u8, &mut buf) {
+                    let mut logged = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
+                    let set = logged.get_or_insert_with(Default::default);
+                    for w in buf.chunks_exact(4) {
+                        let slot = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+                        if slot == 0 || set.len() >= 300 || !set.insert(slot) {
+                            continue;
+                        }
+                        match heap.handle(slot).and_then(crate::descriptor::view) {
+                            Some(View::Shader(res, d)) => tracing::info!(
+                                slot,
+                                first_viewed_level = d.map_or(0, |d| crate::resource::first_mip(&d)),
+                                texture = %crate::resource::describe_texture(res as This).unwrap_or_else(|| "not a texture".into()),
+                                "stand-in atlas"
+                            ),
+                            Some(_) => tracing::info!(slot, "stand-in index: not a shader resource view"),
+                            None => tracing::info!(slot, "stand-in index: no view in the heap"),
+                        }
+                    }
+                }
+            }
         }
         // Fence-gate large-table (`offset >= 256`) texture SRVs too so an unuploaded
         // or unclamped `Tiled` texture is never published before its GPU copy finishes.
@@ -5313,6 +5391,12 @@ impl State {
             },
             None => None,
         };
+        if tree_count_on() && kind != DISPATCH {
+            let family = p.stages.iter().map(|s| s.shader.family).max().unwrap_or(0);
+            if family != 0 {
+                tree_indirect(family, kind, arguments, stride, max, count);
+            }
+        }
         let Some(signature) = matches!(kind, DRAW | INDEXED | DISPATCH | MESH)
             .then(|| host_signature(kind, stride))
             .flatten()
@@ -5584,6 +5668,14 @@ impl State {
             }
         };
         list.prof_gpu_end(gpu_ev);
+        if tree_count_on() && kind != DISPATCH && parts.is_none() {
+            let family = p.stages.iter().map(|s| s.shader.family).max().unwrap_or(0);
+            if family == 1 || family == 3 {
+                tree_read_back(list, family, kind, stride, max, &compacted.args, compacted.args_offset, compacted.managed);
+                // The same records before compaction (the title memory's copy on the card).
+                tree_read_back(list, family + 4, kind, stride, max, &args.buffer, offset, false);
+            }
+        }
         if kind == MESH {
             list.note_dred_done();
             self.mesh_scissor(list, false);
@@ -5875,6 +5967,310 @@ fn readable_in(
     readable_resolved_in(list, kind, placed.as_ref(), view, barriers);
 }
 
+/// `VICTORY_STANDIN_ATLAS`: the bindless indices a mid-distance stand-in
+/// (`PS_Octa*`) reads from its constant buffer at 0x38/0x3C/0x40, each
+/// slot's texture once.
+/// Bindless slot `index` made again as a table's draw makes its slots: the
+/// texture made and uploaded (`readable_in`, at the stand-ins' larger size
+/// once `want_full` marked it) and the host slot published, after the upload
+/// when one is still in flight. `want_full` lets a smaller copy go; a slot
+/// picked by index kept naming it, and the trees drew neon (an empty texture).
+fn standin_refresh_slot(list: &HostList, index: u32) {
+    let Some((backing, handle)) = crate::descriptor::bindless_slot(index) else {
+        return;
+    };
+    let Some(host) = backing.host() else {
+        return;
+    };
+    let Some(view) = crate::descriptor::view(handle) else {
+        return;
+    };
+    readable_in(list, ResourceType::Srv, &view, None);
+    let placed = crate::descriptor::host::placed_texture(&view);
+    if let Some(copy) = unready_texture_copy_resolved(placed.as_ref(), &view)
+        && list.has_texture_upload(&copy.texture)
+        && let Some(words) = crate::descriptor::record_at_direct(handle)
+    {
+        list.defer_texture_mirror(backing.clone(), index, handle, words, copy);
+    } else {
+        host.mirror(index, handle, true);
+    }
+}
+
+fn standin_cbv_atlas(list: &HostList, register: u32, address: u64, size: u64) {
+    if size < 0x44 {
+        return;
+    }
+    let mut words = [0u8; 12];
+    if !crate::host::read_into((address + 0x38) as *const u8, &mut words) {
+        return;
+    }
+    let log = standin_atlas_on();
+    // Slots already looked at (a slot keeps its texture until the title
+    // frees it: `want_full` holds the texture, not the slot).
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<u32>>> = std::sync::Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let set = seen.get_or_insert_with(Default::default);
+    if set.len() > 200_000 {
+        set.clear();
+    }
+    for (k, w) in words.chunks_exact(4).enumerate() {
+        let index = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
+        if index == 0 || index > 4_000_000 || !set.insert(index) {
+            continue;
+        }
+        let views = crate::descriptor::bindless_views(index);
+        // The atlases keep the stand-ins' larger size (`resource::want_full`):
+        // read by index, they never pass the table binds that mark the rest,
+        // and a 2048 px atlas kept 128-256 px (16-32 px a view: the blobs).
+        for v in &views {
+            let placed = crate::descriptor::host::placed_texture(v);
+            if let Some(View::Shader(res, _)) = placed.as_ref().or(Some(v))
+                && crate::resource::texture_memory(*res as This).is_some()
+            {
+                crate::resource::want_full(*res as This);
+                standin_refresh_slot(list, index);
+                break;
+            }
+        }
+        if !log || set.len() > 300 {
+            continue;
+        }
+        let describe = |v: &View| match v {
+            View::Shader(res, d) => crate::resource::describe_texture(*res as This)
+                .map(|t| (d.map_or(0, |d| crate::resource::first_mip(&d)), t)),
+            _ => None,
+        };
+        // A placed texture's view names the heap's memory: the texture it
+        // shows is the one `placed_texture` finds there.
+        let found = views.iter().find_map(|v| {
+            crate::descriptor::host::placed_texture(v)
+                .as_ref()
+                .and_then(describe)
+                .map(|(f, t)| (f, format!("placed: {t}")))
+                .or_else(|| describe(v))
+        });
+        match found {
+            Some((first, texture)) => tracing::info!(
+                register, cbuffer_bytes = size, word = k, index,
+                first_viewed_level = first, texture = %texture, "stand-in atlas"
+            ),
+            None => {
+                let kinds: Vec<String> = views
+                    .iter()
+                    .map(|v| match v {
+                        View::Shader(res, d) => format!(
+                            "srv res={res:#x} desc={} title_memory={}",
+                            d.is_some(),
+                            crate::resource::texture_memory(*res as This).is_some()
+                        ),
+                        View::Constant(a, s) => format!("cbv {a:#x}+{s}"),
+                        View::Unordered(..) => "uav".into(),
+                        _ => "other".into(),
+                    })
+                    .collect();
+                tracing::info!(register, word = k, index, views = ?kinds, "stand-in atlas index: no texture");
+            }
+        }
+    }
+}
+
+/// `VICTORY_TREE_COUNT`: graphics binds by tree family (`Shader::family`),
+/// logged every 5 s, to tell whether the title asks for real trees at all.
+pub(crate) fn tree_count_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TREE_COUNT").is_some())
+}
+
+/// Indirect draws of a tree family: the arguments as title memory holds
+/// them (instances for draws, groups for mesh draws; the count buffer's
+/// value when there is one), summed per family into [`TREE_INDIRECT`], and
+/// the first one of each family logged raw.
+static TREE_INDIRECT: std::sync::Mutex<[[u64; 4]; 4]> = std::sync::Mutex::new([[0; 4]; 4]);
+
+fn tree_indirect(family: u8, kind: u32, arguments: u64, stride: u32, max: u32, count: Option<u64>) {
+    let records = if let Some(at) = count {
+        let mut c = [0u8; 4];
+        if !crate::host::read_into(at as *const u8, &mut c) {
+            return;
+        }
+        u32::from_le_bytes(c).min(max)
+    } else {
+        max
+    };
+    let n = records.min(256) as usize;
+    let stride = stride.max(12) as usize;
+    let mut buf = vec![0u8; stride * n.max(1)];
+    if n > 0 && !crate::host::read_into(arguments as *const u8, &mut buf) {
+        return;
+    }
+    let dw = |r: usize, i: usize| {
+        let o = r * stride + i * 4;
+        u64::from(u32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]))
+    };
+    let mut work = 0u64;
+    for r in 0..n {
+        work += match kind {
+            10 => dw(r, 0) * dw(r, 1).max(1) * dw(r, 2).max(1),
+            _ => dw(r, 1),
+        };
+    }
+    {
+        let mut t = TREE_INDIRECT.lock().unwrap_or_else(|e| e.into_inner());
+        let f = &mut t[usize::from(family.min(3))];
+        f[0] += 1;
+        f[1] += u64::from(records);
+        f[2] += work;
+        f[3] += u64::from(count.is_some());
+    }
+    static RAW: [std::sync::atomic::AtomicU32; 4] = [const { std::sync::atomic::AtomicU32::new(0) }; 4];
+    if RAW[usize::from(family.min(3))].fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 600 {
+        let first: Vec<u64> = (0..(stride / 4).min(8)).map(|i| if n > 0 { dw(0, i) } else { 0 }).collect();
+        tracing::info!(family, kind, stride, max, records, counted = count.is_some(), first = ?first, "tree indirect sample");
+    }
+}
+
+/// Read backs of tree draws' arguments as the card holds them (one in 16):
+/// family, kind, stride, records, whether compacted, and the bytes, which
+/// start as 0xFF until the list has run (`defer_read_back`).
+type TreeBack = (u8, u32, u32, u32, bool, Box<[u8]>);
+static TREE_BACKS: std::sync::Mutex<Vec<TreeBack>> = std::sync::Mutex::new(Vec::new());
+
+#[allow(clippy::too_many_arguments)]
+fn tree_read_back(
+    list: &HostList,
+    family: u8,
+    kind: u32,
+    stride: u32,
+    max: u32,
+    args: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    offset: u64,
+    managed: bool,
+) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static N: AtomicU64 = AtomicU64::new(0);
+    if N.fetch_add(1, Relaxed) % 32 >= 2 {
+        return;
+    }
+    let records = max.clamp(1, 64);
+    let len = (stride.max(12) * records) as usize;
+    let Some(host) = crate::host::host() else {
+        return;
+    };
+    let Some(back) = host.read_back_buffer(len as u64) else {
+        return;
+    };
+    let mut dst = vec![0xFFu8; len].into_boxed_slice();
+    let at = dst.as_mut_ptr();
+    list.end_render_pass();
+    list.flush_buffer_barriers();
+    // SAFETY: an open list outside a render pass; the arguments buffer is in
+    // a read state after `ExecuteIndirect`; the read-back buffer is held by
+    // the list until it is reset; `dst` lives in `TREE_BACKS` until read.
+    unsafe { list.list.CopyBufferRegion(&back, 0, args, offset, len as u64) };
+    list.defer_read_back(back, at, [len, 1, len]);
+    let mut backs = TREE_BACKS.lock().unwrap_or_else(|e| e.into_inner());
+    if backs.len() < 4096 {
+        backs.push((family, kind, stride.max(12), records, managed, dst));
+    }
+}
+
+/// What [`TREE_BACKS`] read so far: per family, read backs done, records,
+/// records with work, total work (instances or mesh groups); and one sample.
+fn tree_backs_summary() -> String {
+    let mut backs = TREE_BACKS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sum = [[0u64; 4]; 8];
+    let mut sample: [Option<String>; 8] = Default::default();
+    let mut kept = Vec::new();
+    for b in backs.drain(..) {
+        let (family, kind, stride, records, managed, ref data) = b;
+        let dw = |r: usize, i: usize| {
+            let o = r * stride as usize + i * 4;
+            u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]])
+        };
+        if dw(0, 0) == u32::MAX && dw(0, 1) == u32::MAX {
+            kept.push(b);
+            continue;
+        }
+        let f = &mut sum[usize::from(family.min(7))];
+        f[0] += 1;
+        for r in 0..records as usize {
+            let w = if kind == 10 {
+                u64::from(dw(r, 0)) * u64::from(dw(r, 1).max(1)) * u64::from(dw(r, 2).max(1))
+            } else {
+                u64::from(dw(r, 1))
+            };
+            f[1] += 1;
+            f[2] += u64::from(w > 0);
+            f[3] += w;
+        }
+        let s = &mut sample[usize::from(family.min(7))];
+        if s.is_none() {
+            *s = Some(format!(
+                "k{kind} s{stride} n{records} m{} [{},{},{}]",
+                u8::from(managed),
+                dw(0, 0),
+                dw(0, 1),
+                dw(0, 2)
+            ));
+        }
+    }
+    if kept.len() < 4096 {
+        *backs = kept;
+    }
+    let one = |k: usize| format!("backs={} records={} with_work={} work={} e.g. {}", sum[k][0], sum[k][1], sum[k][2], sum[k][3], sample[k].as_deref().unwrap_or("-"));
+    format!("octa({}) real({}) octa_src({}) real_src({})", one(1), one(3), one(5), one(7))
+}
+
+/// Draws of a tree family dropped (`pipeline::note_trace_drop`), by reason,
+/// logged with the binds.
+static TREE_DROPS: std::sync::Mutex<Option<std::collections::HashMap<(u8, String), u64>>> =
+    std::sync::Mutex::new(None);
+
+pub(crate) fn tree_drop(family: u8, reason: &str) {
+    let mut d = TREE_DROPS.lock().unwrap_or_else(|e| e.into_inner());
+    *d.get_or_insert_with(Default::default).entry((family, reason.to_owned())).or_insert(0) += 1;
+}
+
+fn tree_count(family: u8) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    COUNTS[usize::from(family.min(3))].fetch_add(1, Relaxed);
+    let now = crate::host::now_ms();
+    let last = LAST.load(Relaxed);
+    if last == 0 {
+        LAST.store(now, Relaxed);
+    } else if now.saturating_sub(last) >= 5000 && LAST.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+        let c: Vec<u64> = COUNTS.iter().map(|c| c.swap(0, Relaxed)).collect();
+        let drops = TREE_DROPS.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+        let mut drops: Vec<String> = drops.into_iter().map(|((f, r), n)| format!("f{f}:{r}={n}")).collect();
+        drops.sort();
+        let ind = std::mem::take(&mut *TREE_INDIRECT.lock().unwrap_or_else(|e| e.into_inner()));
+        tracing::info!(
+            octa_calls = ind[1][0], octa_records = ind[1][1], octa_work = ind[1][2], octa_counted = ind[1][3],
+            real_calls = ind[3][0], real_records = ind[3][1], real_work = ind[3][2], real_counted = ind[3][3],
+            "tree indirect"
+        );
+        tracing::info!(card = %tree_backs_summary(), "tree indirect on the card");
+        tracing::info!(
+            other = c[0], octa_standin = c[1], foliage_standin = c[2], real_foliage = c[3],
+            drops = %drops.join(" "), seconds = (now - last) / 1000, "tree binds"
+        );
+    }
+}
+
+/// `VICTORY_STANDIN_ATLAS`: log the stand-ins' atlases (`bind` of `t258`).
+fn standin_atlas_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_STANDIN_ATLAS").is_some())
+}
+
+thread_local! {
+    /// The draw being bound is one of the far trees' stand-ins (`bind_inner`).
+    static STANDIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn readable_resolved(list: &HostList, kind: ResourceType, placed: Option<&View>, view: &View) {
     readable_resolved_in(list, kind, placed, view, None);
 }
@@ -5916,7 +6312,22 @@ fn readable_resolved_in(
         }
     }
     match (view, kind) {
-        (View::Shader(resource, _), ResourceType::Srv) => {
+        (View::Shader(resource, desc), ResourceType::Srv) => {
+            if STANDIN.get() {
+                crate::resource::want_full(*resource as This);
+                if standin_atlas_on() && crate::resource::texture_memory(*resource as This).is_some() {
+                    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<usize>>> = std::sync::Mutex::new(None);
+                    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+                    let set = seen.get_or_insert_with(Default::default);
+                    if set.len() < 300 && set.insert(*resource) {
+                        tracing::info!(
+                            first_viewed_level = desc.map_or(0, |d| crate::resource::first_mip(&d)),
+                            texture = %crate::resource::describe_texture(*resource as This).unwrap_or_default(),
+                            "stand-in read texture"
+                        );
+                    }
+                }
+            }
             if let Some(copy) = crate::resource::made_copy(*resource as This) {
                 copy.note_read();
             }
