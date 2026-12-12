@@ -2012,3 +2012,161 @@ fn barriers_not_every_thread_reaches_do_not_hang() {
         assert_eq!(out[0][0], if below == 0 { 0 } else { 42 });
     }
 }
+
+/// The trees' level of detail as `InstanceCulling:CS_Tree_BatchCull` (55679a0547649d0b) picks
+/// it, its words 0x2878-0x2958 and 0x409c as they are (the loads of the fade range at
+/// 0x28a0-0x28b8 left as no-ops): level 0 if the first distance is past the tree's, else the
+/// first of levels 1.. in a loop each lane leaves when its level is found, else s17 (the
+/// stand-in). Thread t is t metres away; distances 10, 20, 40, 60; three levels.
+fn tree_lod_program() -> NativeProgram {
+    let mut w = vec![
+        0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+        0xBE94_0408, // s_mov_b64 s[20:21], s[8:9]
+        0xBE96_040A, // s_mov_b64 s[22:23], s[10:11]
+        0xBE88_0300, // s_mov_b32 s8, s0
+        0xBE89_0301, // s_mov_b32 s9, s1
+        0xBE8A_0302, // s_mov_b32 s10, s2
+        0xBE8B_0303, // s_mov_b32 s11, s3
+        0xBE91_0383, // s_mov_b32 s17, 3
+        0x7E2A_0D00, // v_cvt_f32_u32 v21, v0
+        0x3402_0082, // v_lshlrev_b32 v1, 2, v0
+        0x7E14_02FF, 99, // v_mov_b32 v10, 99
+        0x7E1A_0287, // v_mov_b32 v13, 7
+    ];
+    let region: [u32; 57] = [
+        0xD406_0000, 0x0001_0008, // v_cmp_ge_f32 s[0:1], s8, 0
+        0x7C08_2A08,              // v_cmp_gt_f32 vcc, s8, v21
+        0x811E_B022,              // s_add_i32 s30, s34, 48
+        0x8780_6A00,              // s_and_b64 s[0:1], s[0:1], vcc
+        0xBE8C_2400,              // s_and_saveexec_b64 s[12:13], s[0:1]
+        0xBF88_000F,              // s_cbranch_execz 0x28d0
+        0x0814_2A08,              // v_sub_f32 v10, s8, v21
+        0x7E16_0280,              // v_mov_b32 v11, 0
+        0xBF88_0007,              // s_cbranch_execz 0x28bc
+        0xBF80_0000, 0xBF80_0000, 0xBF80_0000, 0xBF80_0000, 0xBF80_0000, 0xBF80_0000,
+        0x7E16_0200,              // v_mov_b32 v11, s0
+        0x7E1A_550B,              // v_rcp_f32 v13, v11
+        0x7C02_170A,              // v_cmp_lt_f32 vcc, v10, v11
+        0x0E1A_1B0A,              // v_mul_legacy_f32 v13, v10, v13
+        0x7E14_0280,              // v_mov_b32 v10, 0
+        0x0216_1AF3,              // v_cndmask_b32 v11, -1.0, v13, vcc
+        0x8AFE_7E0C,              // s_andn2_b64 exec, s[12:13], exec
+        0xBF88_0022,              // s_cbranch_execz (the end: 0x29b4)
+        0xBE82_047E,              // s_mov_b64 s[2:3], exec
+        0xBE8E_047E,              // s_mov_b64 s[14:15], exec
+        0xBE92_0380,              // s_mov_b32 s18, 0
+        0xBF82_0002,              // s_branch 0x28f0
+        0x87FE_0E00,              // s_and_b64 exec, s[0:1], s[14:15]
+        0xBF80_0000,              // s_nop
+        0x8112_8112,              // s_add_i32 s18, s18, 1
+        0x7E14_0212,              // v_mov_b32 v10, s18
+        0xBF09_1112,              // s_cmp_ge_u32 s18, s17
+        0xBF85_001C,              // s_cbranch_scc1 (0x409c)
+        0xBF06_8212,              // s_cmp_eq_u32 s18, 2
+        0x8500_090A,              // s_cselect_b32 s0, s10, s9
+        0xBF06_8312,              // s_cmp_eq_u32 s18, 3
+        0x8508_000B,              // s_cselect_b32 s8, s11, s0
+        0xD406_006A, 0x0001_0008, // v_cmp_ge_f32 vcc, s8, 0
+        0xD404_0000, 0x0002_2A08, // v_cmp_gt_f32 s[0:1], s8, v21
+        0x7E16_0208,              // v_mov_b32 v11, s8
+        0x8780_006A,              // s_and_b64 s[0:1], vcc, s[0:1]
+        0xBE80_2400,              // s_and_saveexec_b64 s[0:1], s[0:1]
+        0xBF80_0000,              // s_nop
+        0x7E1A_0280,              // v_mov_b32 v13, 0
+        0x8A8E_7E0E,              // s_andn2_b64 s[14:15], s[14:15], exec
+        0xBF85_FFEB,              // s_cbranch_scc1 0x28e8
+        0xBF80_0000,              // s_nop
+        0xBEFE_0402,              // s_mov_b64 exec, s[2:3]
+        0xBE88_047E,              // s_mov_b64 s[8:9], exec
+        0x7DA4_1AC1,              // v_cmpx_eq_u32 exec, -1, v13
+        0x7E16_02F3,              // v_mov_b32 v11, -1.0
+        0x7E14_0211,              // v_mov_b32 v10, s17
+        0x8AFE_7E08,              // s_andn2_b64 exec, s[8:9], exec
+        0xBF88_0001,              // s_cbranch_execz (the end, past a no-op)
+    ];
+    w.extend_from_slice(&region);
+    w.extend_from_slice(&[
+        0xBF80_0000, // (a no-op: the branch above is not to the next word)
+        0xBEFE_040C, // the end: s_mov_b64 exec, s[12:13]
+        0xE070_1000, 0x8005_0A01, // buffer_store_dword v10, v1, s[20:23], 0 offen
+        S_ENDPGM,
+        0x7E1A_02C1, // 0x409c: v_mov_b32 v13, -1
+        0xBF82_FFF2, // s_branch 0x2940
+    ]);
+    native(&w)
+}
+
+#[test]
+fn the_trees_level_of_detail_loop_gives_each_lane_its_level() {
+    let native = tree_lod_program();
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let expected: Vec<u32> = (0..64u32).map(|t| match t { 0..10 => 0, 10..20 => 1, 20..40 => 2, _ => 3 }).collect();
+    let constants = [10.0f32, 20.0, 40.0, 60.0].map(f32::to_bits);
+    let mut forms: Vec<(&str, Result<HostShader, ShaderError>)> = vec![("as it is", lowered(&native, &p, &HashSet::new()))];
+    forms.push(("local waves", lower::with_local_waves(|| lowered(&native, &p, &HashSet::new()))));
+    if let Some(q) = ir::without_early_outs(&p) {
+        forms.push(("local waves, without early-outs", lower::with_local_waves(|| lowered(&native, &q, &HashSet::new()))));
+    }
+    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(host) = Host::new(false) else {
+        eprintln!("no SM 6.6 hardware device; not run");
+        return;
+    };
+    let mut bad = Vec::new();
+    for (name, shader) in forms {
+        let shader = match shader {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{name}: not lowered: {e}");
+                continue;
+            }
+        };
+        match validator::Validator::load(validator::Validator::default_path().as_deref()) {
+            Ok(mut v) => {
+                let mut copy = shader.dxil.clone();
+                eprintln!("{name}: validation {:?}", v.validate(&mut copy).err());
+            }
+            Err(e) => eprintln!("{name}: no validator ({e:?})"),
+        }
+        let file = format!("treelod-{}.dxil", name.replace([' ', ','], "_"));
+        let _ = std::fs::write(std::env::temp_dir().join(file), &shader.dxil);
+        let (root, pso) = match host.compute_pipeline(&shader) {
+            Ok(x) => x,
+            Err(e) => {
+                let psv = psv_wave_range(&shader.dxil);
+                eprintln!("{name}: the device does not take it ({e}); wave range {psv:?}");
+                continue;
+            }
+        };
+        let mut ud = vec![0u32; shader.user_data_dwords().max(1) as usize];
+        for u in &shader.user_data {
+            if let (RootType::Constants, 0, d @ 0..=3) = (u.root, u.slot, u.dword) {
+                ud[u.index as usize] = constants[d as usize];
+            }
+        }
+        let out = host
+            .dispatch(&root, &pso, &Dispatch { roots: vec![(0, Root::Constants(ud))], views: &[View::RawUav(64)], samplers: &[], groups: [1, 1, 1] })
+            .unwrap_or_else(|e| panic!("dispatch failed: {e}"));
+        let got: Vec<u32> = out[0][..64].to_vec();
+        eprintln!("{name}: {got:?}");
+        if got != expected {
+            bad.push(name);
+        }
+    }
+    assert!(bad.is_empty(), "wrong levels in: {bad:?}; expected {expected:?}");
+}
+
+/// `VICTORY_VALIDATE_FILES=a.dxil;b.dxil`: each file through `dxil.dll`'s validator (a
+/// translation saved by the layer, `VICTORY_SHADER_SAVE`).
+#[test]
+fn saved_translations_validate() {
+    let Ok(list) = std::env::var("VICTORY_VALIDATE_FILES") else { return };
+    let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) else {
+        eprintln!("no validator");
+        return;
+    };
+    for path in list.split(';').filter(|p| !p.is_empty()) {
+        let mut bytes = std::fs::read(path).expect("read");
+        eprintln!("{path}: {:?}", v.validate(&mut bytes).err());
+    }
+}
