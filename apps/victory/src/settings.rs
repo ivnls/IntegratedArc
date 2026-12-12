@@ -130,6 +130,10 @@ const OUTPUTS: [(u32, u32); 5] = [(3840, 2160), (2560, 1440), (1920, 1080), (166
 const APPLY: (usize, &[u8]) = (0x1D7_0C40, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53]);
 /// The Series S UI memory pool's size, `mov eax, 0x05200000` (82 MiB).
 const UI_POOL_S: (usize, [u8; 5]) = (0x247_AD45, [0xB8, 0x00, 0x00, 0x20, 0x05]);
+/// The other branch's size, `mov ecx, 0x04000000` (64 MiB), the one a
+/// console check right before picks as a Series X: at 1280x720 (72 MiB) the
+/// title asserted at `+0x247AF2D` 9 s in (`--console series-x`).
+const UI_POOL_X: (usize, [u8; 5]) = (0x247_AD4A, [0xB9, 0x00, 0x00, 0x00, 0x04]);
 
 /// A value of ours for a field: offset, type, value.
 type Write = (usize, Kind, f64);
@@ -177,6 +181,14 @@ fn output(spec: &str) -> Option<(u32, u32)> {
 fn ui_pool_bytes(w: u32, h: u32) -> u32 {
     let tiles = |w: u32, h: u32| u64::from(w.div_ceil(128)) * u64::from(h.div_ceil(128)) * 65_536;
     (tiles(3840, 2160) * 2 + tiles(w, h) * 2).next_multiple_of(2 << 20) as u32
+}
+
+/// The Series X branch's UI pool: its own 64 MiB scaled from 3840x2160 to
+/// `w x h` by pixels, on 512 KiB, plus 1 MiB (the title asserts past 2 MiB
+/// left over; 1280x720 used ~7.5 MiB and gets 8.5).
+fn ui_pool_x_bytes(w: u32, h: u32) -> u32 {
+    let scaled = (64u64 << 20) * u64::from(w) * u64::from(h) / (3840 * 2160);
+    (scaled.next_multiple_of(512 << 10) + (1 << 20)) as u32
 }
 
 /// Reads a field of the block.
@@ -275,11 +287,23 @@ pub fn settings(base: usize) {
                     // SAFETY: mapped code compared before it is written; no
                     // title code runs yet.
                     match unsafe { victory_loader::patch(base + UI_POOL_S.0, &UI_POOL_S.1, &new) } {
-                        Ok(()) => eprintln!(
-                            "VIctory: UI memory pool at title+{:#x} sized for {w}x{h}: {} MiB",
-                            UI_POOL_S.0,
-                            u32::from_le_bytes(pool) >> 20
-                        ),
+                        Ok(()) => {
+                            eprintln!(
+                                "VIctory: UI memory pool at title+{:#x} sized for {w}x{h}: {} MiB",
+                                UI_POOL_S.0,
+                                u32::from_le_bytes(pool) >> 20
+                            );
+                            // The Series X branch's size too: its 64 MiB is for
+                            // 3840x2160 and the title asserts when more than 2 MiB
+                            // of the pool are left over (`+0x247AF25`); at 1280x720
+                            // it used ~7.5 MiB (64 MiB left 56.5, 72 left 64.5).
+                            let pool_x = ui_pool_x_bytes(w, h).to_le_bytes();
+                            let new_x = [0xB9, pool_x[0], pool_x[1], pool_x[2], pool_x[3]];
+                            // SAFETY: as above.
+                            if let Err(e) = unsafe { victory_loader::patch(base + UI_POOL_X.0, &UI_POOL_X.1, &new_x) } {
+                                eprintln!("VIctory: the Series X UI pool size at title+{:#x} left as it is ({e})", UI_POOL_X.0);
+                            }
+                        }
                         Err(e) => {
                             eprintln!("VIctory: VICTORY_OUTPUT={spec}: the UI pool is not this build's ({e}); output left as it is");
                             writes.retain(|(n, _)| !n.starts_with("output_"));
@@ -313,6 +337,9 @@ mod tests {
         assert_eq!(ui_pool_bytes(1920, 1080), 0x0520_0000);
         assert_eq!(ui_pool_bytes(1664, 936), 0x04E0_0000);
         assert_eq!(ui_pool_bytes(1280, 720), 0x0480_0000);
+        // Series X branch: 7.11 MiB on 512 KiB is 7.5, plus 1 MiB.
+        assert_eq!(ui_pool_x_bytes(1280, 720), 0x0088_0000);
+        assert_eq!(ui_pool_x_bytes(3840, 2160), 0x0410_0000);
     }
 
     #[test]
