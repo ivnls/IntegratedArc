@@ -339,6 +339,7 @@ fn translate(
     // The hash a run's log names the shader by (`hash=` in "first bind",
     // "shader does not translate", "host pipeline refused").
     let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
+    known_shader(&bytes);
     // Diagnostics: `VICTORY_TRANSLATE_ONLY=<hash prefix>,...` translates
     // those containers alone.
     static ONLY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -410,6 +411,56 @@ fn translate(
             }
         }
     }
+}
+
+/// `VICTORY_KNOWN_SHADERS_OUT=<file>`: every distinct container found, as the
+/// layer's `known-shaders.bin` holds them (`victory-gpu` `pipeline/precompiled.rs`:
+/// stage index, BLAKE3 of the container, size, the container), so the title's
+/// precompiled pipelines (`0x1c8`, `0x218`) find their programs by `program_id`.
+/// Without the file every one was refused and pipelines the title makes only that
+/// way never existed (the trees' meshes past the nearest level among them).
+fn known_shader(bytes: &[u8]) {
+    type Out = Option<(std::io::BufWriter<std::fs::File>, HashSet<blake3::Hash>, usize)>;
+    static OUT: Mutex<Out> = Mutex::new(None);
+    static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let Some(path) = PATH.get_or_init(|| std::env::var_os("VICTORY_KNOWN_SHADERS_OUT").map(PathBuf::from)) else {
+        return;
+    };
+    const STAGES: [&str; 8] = ["vertex", "pixel", "domain", "hull", "geometry", "compute", "amplification", "mesh"];
+    let Ok(container) = Container::parse(bytes) else { return };
+    let Some(dxil) = container.part(FourCC::DXIL) else { return };
+    // (the title's containers keep no bitcode: the stage is the native program's,
+    // named as the layer names its shaders)
+    let Ok(programs) = native_programs(dxil.data) else { return };
+    let stage = if programs.iter().any(|p| p.stage == HwStage::Gs) {
+        "geometry"
+    } else {
+        match programs.first().map(|p| p.stage) {
+            Some(HwStage::Vs) => "vertex",
+            Some(HwStage::Ps) => "pixel",
+            Some(HwStage::Cs) => "compute",
+            Some(HwStage::Ms) => "mesh",
+            _ => return,
+        }
+    };
+    let index = STAGES.iter().position(|s| *s == stage).expect("a stage") as u8;
+    let hash = blake3::hash(bytes);
+    let mut out = lock(&OUT);
+    if out.is_none() {
+        let Ok(file) = std::fs::File::create(path) else { return };
+        *out = Some((std::io::BufWriter::new(file), HashSet::new(), 0));
+    }
+    let (w, seen, n) = out.as_mut().expect("opened");
+    if !seen.insert(hash) {
+        return;
+    }
+    use std::io::Write;
+    let _ = w.write_all(&[index]);
+    let _ = w.write_all(hash.as_bytes());
+    let _ = w.write_all(&(bytes.len() as u32).to_le_bytes());
+    let _ = w.write_all(bytes);
+    let _ = w.flush();
+    *n += 1;
 }
 
 fn translate_programs(container: &Container, programs: Vec<NativeProgram>, example: &dyn Fn() -> String, t: &mut Tally, checks: &mut Checks) {
